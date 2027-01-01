@@ -131,6 +131,51 @@ describe('prepareShaft signal reconstruction and robustness', () => {
       prev = cur;
     }
   });
+
+  it('bridges fast rotating short occlusions across angle wraparound without false extrapolation on long gaps', () => {
+    // Rotating swing passing through +/-pi across a 4-frame (160ms) occlusion at t=5.12..5.24,
+    // plus a second separate cluster starting 0.72s later (must remain unbridged).
+    const omega = 8.5; // rad/s (~97 deg across the 0.20s interval between observed flanks)
+    const dirAt = (t) => {
+      const ang = Math.PI - 0.5 + omega * (t - 5.18);
+      return { right: Math.cos(ang), up: Math.sin(ang) };
+    };
+    const samples = [];
+    for (let i = 0; i <= 14; i++) {
+      const t = 4.92 + i * 0.04;
+      if (t >= 5.11 && t <= 5.25) continue; // 4-frame occlusion
+      samples.push({ t, ...dirAt(t), confidence: 0.9 });
+    }
+    for (let i = 0; i < 4; i++) {
+      samples.push({ t: 6.2 + i * 0.04, right: 0, up: 1, confidence: 0.9 });
+    }
+
+    const fn = prepareShaft(samples);
+
+    for (const t of [5.12, 5.16, 5.18, 5.2, 5.24]) {
+      const est = fn(t);
+      const exp = dirAt(t);
+      assert.ok(est, `expected bridged cue inside short occlusion at t=${t}`);
+      const errDeg = (Math.acos(Math.min(1, Math.max(-1, est.right * exp.right + est.up * exp.up))) * 180) / Math.PI;
+      assert.ok(errDeg < 14, `excessive error ${errDeg.toFixed(1)} deg at t=${t}`);
+    }
+
+    // Long unobserved gap (>0.7s) and far beyond cluster bounds must return null (no false extrapolation).
+    assert.equal(fn(5.84), null);
+    assert.equal(fn(4.7), null);
+    assert.equal(fn(6.55), null);
+
+    // Smooth at 200fps across entry, occlusion, and exit.
+    let prev = null;
+    for (let t = 4.8; t <= 5.6; t += 0.005) {
+      const cur = fn(t);
+      if (prev && cur) {
+        const step = Math.acos(Math.min(1, Math.max(-1, cur.right * prev.right + cur.up * prev.up)));
+        assert.ok(step < 0.08, `200fps angular step ${step.toFixed(3)} rad at t=${t.toFixed(3)}`);
+      }
+      prev = cur;
+    }
+  });
 });
 
 describe('normalization, absent cues, and orientation error reduction on known trajectories', () => {
