@@ -99,6 +99,34 @@ export const demo={
  hits:{near:[0,2.22,4.44],far:[1.1,3.33]}
 }
 
+// A change in ball momentum constrains the string-bed normal, but includes
+// tangential friction too. Use this as a pose hint only at genuine hit knots.
+export function impactNormal(ball,t,side,spin=0) {
+  const i=ball.findIndex(p=>Math.abs(p[0]-t)<1e-6)
+  if(i<=0 || i===ball.length-1) return null
+  const dt=.04
+  const window=ball.filter(p=>Math.abs(p[0]-t)<=dt+.000001)
+  if(window.some(p=>p[3]<=.04)) return null
+  // Only use the two adjacent flight segments. A sparse segment can span
+  // many frames, while a dense path may have a knot every five milliseconds.
+  let lo=i-1,hi=i+1
+  while(lo>0 && ball[lo][0]>t-dt) lo--
+  while(hi<ball.length-1 && ball[hi][0]<t+dt) hi++
+  if(ball[lo][0]>t-dt+1e-6 || ball[hi][0]<t+dt-1e-6) return null
+  const before=sample(ball.slice(lo,i+1),t-dt,spin,true)
+  const after=sample(ball.slice(i,hi+1),t+dt,spin,true)
+  const sign=side==='near'?1:-1
+  const [,x,z,h]=ball[i]
+  const incoming=sign*(z-before[1])/dt
+  const outgoing=sign*(after[1]-z)/dt
+  if(incoming<=0 || outgoing>=0) return null
+  const right=sign*(after[0]+before[0]-2*x)/dt
+  const up=(after[2]+before[2]-2*h)/dt+(9.81+spin)*dt
+  const depth=outgoing-incoming
+  const length=Math.hypot(right,up,depth)
+  return Number.isFinite(length) && length>1 ? [right/length,up/length,depth/length] : null
+}
+
 // A stroke belongs to its contact, even when the ball crosses the body later.
 export function contactsFor(tracks, hits, headAt, strokes = [], bodyAt = (side,t)=>sample(tracks[side],t)) {
   const contacts = {near: [], far: []}
@@ -113,7 +141,9 @@ export function contactsFor(tracks, hits, headAt, strokes = [], bodyAt = (side,t
       const forward = sign*(z-bz)
       const observed = strokes.find(s=>s.side===side && Math.abs(s.t-t)<.18)
       const hand = observed?.hand ?? (right<0?'backhand':'forehand')
+      const faceNormal=impactNormal(tracks.ball,t,side,tracks.spin)
       contacts[side].push({t,right,forward,height,hand,
+        ...(faceNormal ? {faceNormal} : {}),
         kind:observed?.kind ?? 'ground',
         twoHanded:observed?.twoHanded ?? (hand === 'backhand')})
     }

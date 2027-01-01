@@ -346,8 +346,17 @@ describe('WebGL deterministic trail, lob ready framing, and contact fidelity', (
         api.render(lobA);
         const secondUrl = canvas.toDataURL('image/png');
 
+        // A tracked racket shouldn't turn just because the eye follows a lob.
+        const arms = { near: { shaft: { right: -.2, up: .98, confidence: 1 } } };
+        api.render({ ...lobA, arms });
+        const high = api.povRig.racketAnchor.quaternion.clone();
+        const low = lobA.lookAround.map(s => ({ ...s, ball: [-4, 0, .7, 14] }));
+        api.render({ ...low[10], side: 'near', lookAround: low, arms });
+        const gazeInducedTurn = high.angleTo(api.povRig.racketAnchor.quaternion);
+
         api.dispose();
         return {
+          gazeInducedTurn,
           deterministicPixels: firstUrl === secondUrl,
           ndcFace,
           camDistFace,
@@ -356,6 +365,7 @@ describe('WebGL deterministic trail, lob ready framing, and contact fidelity', (
       });
 
       assert.deepEqual(errors, []);
+      assert.ok(report.gazeInducedTurn < 1e-6, 'gaze changed tracked racket orientation');
       assert.equal(report.deterministicPixels, true, 'expected identical rendered pixels across seek with lookAround');
       const [nx, ny, nz] = report.ndcFace;
       assert.ok(Math.abs(nx) <= 1 && Math.abs(ny) <= 1 && nz > -1 && nz < 1, `lob ready racket out of frustum: ${report.ndcFace}`);

@@ -838,7 +838,9 @@ function buildFirstPersonRig(scene) {
 
       viewRel.copy(facePos).sub(viewPivot).applyQuaternion(viewQuat);
       facePos.copy(viewPivot).add(viewRel);
-      faceQuat.premultiply(viewQuat);
+      // Framing the hands must not turn a tracked racket with the camera.
+      const tracked = THREE.MathUtils.smoothstep(armSample?.shaft?.confidence ?? 0, 0.08, 0.85);
+      faceQuat.premultiply(viewQuat.clone().slerp(new THREE.Quaternion(), tracked));
 
       // Keep ready racket inside the bottom of the vertical FOV even during steep upward lobs.
       const fullCamQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(gPitch, -gYawR, 0, 'YXZ'));

@@ -111,6 +111,9 @@ export function normalizeArmSample(rawArm, fallbackT = 0) {
 }
 
 export function normalizeContact(c) {
+  const n = c.faceNormal;
+  const validNormal = Array.isArray(n) && n.length === 3 && n.every(Number.isFinite)
+    && n[2] < 0 && Math.abs(Math.hypot(...n) - 1) < 1e-4;
   const hand = c.hand === 'backhand' ? 'backhand' : 'forehand';
   const kind = VALID_STROKE_KINDS.has(c.kind) ? c.kind : 'ground';
   const twoHanded =
@@ -119,6 +122,7 @@ export function normalizeContact(c) {
       : hand === 'backhand' && (kind === 'ground' || kind === 'lob');
   return {
     t: Number(c.t),
+    ...(validNormal ? { faceNormal: n } : {}),
     right: Number.isFinite(c.right) ? Number(c.right) : 0,
     forward: Number.isFinite(c.forward) ? Number(c.forward) : 0.55,
     height: Number.isFinite(c.height) ? Number(c.height) : 1.0,
@@ -257,7 +261,7 @@ function evaluateReadyPose(t) {
   const breathe = Math.sin(t * 3.2) * 0.008;
   return {
     facePos: new THREE.Vector3(0.11, EYE_HEIGHT - 0.34 + breathe, -0.58),
-    faceQuat: makeRacketQuat(new THREE.Vector3(-0.24, 0.88, -0.41), new THREE.Vector3(0.35, 0.15, -0.92)),
+    faceQuat: makeRacketQuat(new THREE.Vector3(-0.24, 0.88, -0.41), new THREE.Vector3(0.74, 0.15, -0.67)),
     torsoYaw: 0,
     leftOnRacket: 1,
     leftGripY: RACKET_THROAT_Y,
@@ -625,7 +629,7 @@ function blendPredictedShaftWithCue(
   if (projW <= 0) return predAxisY;
 
   const dot2D = (predAxisY.x * shaft.right + predAxisY.y * shaft.up) / rPred;
-  const alignGuard = smoothstep(-0.45, 0.0, dot2D);
+  const alignGuard = smoothstep(-0.95, 0.15, dot2D);
   if (alignGuard <= 0) return predAxisY;
 
   // Lift 2D cue onto the predicted depth component so foreshortening stays consistent.
@@ -858,7 +862,7 @@ export function evaluatePlayerArmPose(swing, rootPosY = 0, t = 0, rawArmSample =
         clamp(foreDir.y + proc.wristCockRad * 1.35, minCockY, 0.94),
         foreDir.z
       ).normalize();
-      const angleGuard = smoothstep(-0.2, 0.45, procAxisY.dot(cockedAxis));
+      const angleGuard = smoothstep(-0.5, 0.7, procAxisY.dot(cockedAxis));
       const awayWeight = wRW * 0.72 * (1 - nearContactW) * armExtensionW * angleGuard;
       finalAxisY = slerpUnitVec(finalAxisY, cockedAxis, awayWeight);
     }
@@ -869,7 +873,7 @@ export function evaluatePlayerArmPose(swing, rootPosY = 0, t = 0, rawArmSample =
       const lenW = smoothstep(0.22, 0.38, toContactLen);
       if (lenW > 0 && toContactLen > 1e-4) {
         const contactDrivenAxis = toContact.divideScalar(toContactLen);
-        const alignW = smoothstep(-0.14, 0.3, contactDrivenAxis.dot(procAxisY));
+        const alignW = smoothstep(-0.45, 0.65, contactDrivenAxis.dot(procAxisY));
         finalAxisY = slerpUnitVec(finalAxisY, contactDrivenAxis, wRW * 0.72 * nearContactW * lenW * alignW);
       }
     }
@@ -907,6 +911,35 @@ export function evaluatePlayerArmPose(swing, rootPosY = 0, t = 0, rawArmSample =
       ? procNormal.clone().applyQuaternion(_tmpQ1.setFromUnitVectors(procAxisY, finalAxisY))
       : procNormal;
   const faceQuat = makeRacketQuat(finalAxisY, normalHint);
+
+  // Apply the smallest rotation toward the collision impulse. Either side of
+  // the strings can hit the ball. Avoid twisting a wrist through a half-turn.
+  const alignImpact = (contact, weight) => {
+    if (!contact?.faceNormal || weight <= 0) return;
+    const target = new THREE.Vector3().fromArray(contact.faceNormal);
+    const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(faceQuat);
+    const dot = normal.dot(target);
+    if (!Number.isFinite(dot) || Math.abs(dot) < .1) return;
+    if (dot < 0) target.negate();
+    // Keep the observed screen-plane shaft bearing. Solve only its depth
+    // from shaft dot normal = 0 before aligning the strings.
+    const projected = Math.hypot(finalAxisY.x, finalAxisY.y);
+    if (projected < .1 || Math.abs(target.z) < .1) return;
+    const axis = finalAxisY.clone();
+    axis.z = -(axis.x * target.x + axis.y * target.y) / target.z;
+    axis.normalize();
+    const desired = makeRacketQuat(axis, target);
+    const correction = desired.multiply(faceQuat.clone().invert());
+    // The tangential component of the impulse is unknown. Keep some of the
+    // stroke-specific tilt, especially on brushing groundstrokes.
+    const gain = contact.kind === 'ground' ? .55 : .75;
+    const delta = new THREE.Quaternion().rotateTowards(correction, Math.PI / 7);
+    delta.slerp(new THREE.Quaternion(), 1 - gain * weight * smoothstep(.1,.4,Math.abs(dot)));
+    faceQuat.premultiply(delta);
+    finalAxisY.applyQuaternion(delta);
+  };
+  alignImpact(swing?.contact, lockA * (1 - blend));
+  alignImpact(swing?.blendNext?.contact, lockB * blend);
 
   // Compute wrist-driven racket face position, smoothly locking onto exact contact at dt = 0 (C1).
   const armFacePos = measRW.clone().addScaledVector(finalAxisY, RACKET_SHAFT_LEN);
