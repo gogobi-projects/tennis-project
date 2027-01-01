@@ -371,4 +371,125 @@ describe('train_strokes.py and applyStrokeModel end-to-end', () => {
       }
     }
   });
+
+  it('rejects low/medium-confidence temporal glitches while preserving clean strong observations', () => {
+    const heldOut = makeSyntheticClip({
+      id: 'gating-check',
+      source: 'Unseen Tournament',
+      side: 'near',
+      kind: 'ground',
+      hand: 'forehand',
+      twoHanded: false,
+      shoulderHeight: 1.36,
+      reachBias: 0.02,
+    });
+    const contactT = 8.0;
+    const gtSamples = heldOut.frames.map((f) => ({ ...f, t: Number((f.t + contactT).toFixed(4)) }));
+    const contacts = [{ t: contactT, hand: 'forehand', kind: 'ground', twoHanded: false }];
+
+    // 1. Clean medium-confidence (c = 0.68) and high-confidence (c = 0.88) samples must stay preserved.
+    const cleanMid = gtSamples.map((f) => ({
+      ...f,
+      rw: [f.rw[0], f.rw[1], Math.abs(f.t - contactT) <= 0.25 ? 0.68 : f.rw[2]],
+    }));
+    const cleanOut = applyStrokeModel(cleanMid, contacts, model, 'near');
+    for (let i = 0; i < cleanMid.length; i++) {
+      assert.ok(
+        Math.hypot(cleanOut[i].rw[0] - cleanMid[i].rw[0], cleanOut[i].rw[1] - cleanMid[i].rw[1]) < 1e-6,
+        `expected clean c=${cleanMid[i].rw[2]} wrist to be preserved`
+      );
+    }
+
+    // 2. Single-frame non-reach glitch at c=0.65 near contact must be attenuated and repaired.
+    const glitchIdx = gtSamples.findIndex((f) => Math.abs(f.t - contactT) < 0.025);
+    const singleGlitch = gtSamples.map((f, idx) =>
+      idx === glitchIdx
+        ? { ...f, rw: [f.rw[0] + 0.35, f.rw[1] - 0.25, 0.65] }
+        : { ...f, rw: [...f.rw] }
+    );
+    const singleOut = applyStrokeModel(singleGlitch, contacts, model, 'near');
+    const rawErr = Math.hypot(
+      singleGlitch[glitchIdx].rw[0] - gtSamples[glitchIdx].rw[0],
+      singleGlitch[glitchIdx].rw[1] - gtSamples[glitchIdx].rw[1]
+    );
+    const fixedErr = Math.hypot(
+      singleOut[glitchIdx].rw[0] - gtSamples[glitchIdx].rw[0],
+      singleOut[glitchIdx].rw[1] - gtSamples[glitchIdx].rw[1]
+    );
+    assert.ok(
+      fixedErr < rawErr * 0.4,
+      `expected single glitch err (${fixedErr.toFixed(3)}m) < 40% of raw (${rawErr.toFixed(3)}m)`
+    );
+
+    // 3. Multi-frame low-confidence glitch burst (c=0.35) must be repaired.
+    const burstMasked = gtSamples.map((f) => {
+      const dt = f.t - contactT;
+      if (dt >= -0.08 && dt <= 0.08) {
+        return { ...f, rw: [f.rw[0] + 0.3, f.rw[1] - 0.2, 0.35] };
+      }
+      return { ...f, rw: [...f.rw] };
+    });
+    const burstOut = applyStrokeModel(burstMasked, contacts, model, 'near');
+    for (let i = 0; i < gtSamples.length; i++) {
+      const dt = gtSamples[i].t - contactT;
+      if (dt >= -0.08 && dt <= 0.08) {
+        const err = Math.hypot(burstOut[i].rw[0] - gtSamples[i].rw[0], burstOut[i].rw[1] - gtSamples[i].rw[1]);
+        assert.ok(err < 0.2, `expected burst frame dt=${dt} repaired (<0.20m), got ${err.toFixed(3)}m`);
+      }
+    }
+  });
+
+  it('calibrates lower confidence deep in occlusion gaps and matches Python complete_clip_window', () => {
+    const clip = makeSyntheticClip({
+      id: 'parity-check',
+      source: 'Unseen Parity',
+      side: 'near',
+      kind: 'ground',
+      hand: 'forehand',
+      twoHanded: false,
+      shoulderHeight: 1.34,
+    });
+    const maskedFrames = clip.frames.map((f) => ({
+      ...f,
+      rw: f.t >= -0.2 && f.t <= 0.2 ? [0, 0, 0] : [...f.rw],
+    }));
+
+    const jsOut = applyStrokeModel(
+      maskedFrames,
+      [{ t: 0, hand: 'forehand', kind: 'ground', twoHanded: false }],
+      model,
+      'near'
+    );
+
+    // Gap center confidence should be lower than gap edge confidence near observed anchors.
+    const edgeSample = jsOut.find((f) => Math.abs(f.t + 0.2) < 0.025);
+    const centerSample = jsOut.find((f) => Math.abs(f.t) < 0.025);
+    assert.ok(edgeSample && centerSample);
+    assert.ok(
+      centerSample.rw[2] < edgeSample.rw[2],
+      `expected center conf (${centerSample.rw[2].toFixed(3)}) < edge conf (${edgeSample.rw[2].toFixed(3)})`
+    );
+
+    // Verify JS applyStrokeModel matches Python complete_clip_window inside untapered region (|t| <= 0.40).
+    const pyScript = [
+      'import json, sys',
+      'sys.path.insert(0, "analysis")',
+      'import train_strokes as ts',
+      `model = json.load(open(${JSON.stringify(modelPath)}))`,
+      `frames = json.loads(${JSON.stringify(JSON.stringify(maskedFrames))})`,
+      'contact = {"t": 0.0, "kind": "ground", "hand": "forehand", "twoHanded": False}',
+      'pos, conf = ts.complete_clip_window(frames, contact, model)',
+      'print(json.dumps({"pos": pos.tolist(), "conf": conf.tolist()}))',
+    ].join('\n');
+    const pyRes = JSON.parse(execFileSync('python', ['-c', pyScript], { cwd: process.cwd(), encoding: 'utf8' }));
+    for (let i = 0; i < maskedFrames.length; i++) {
+      if (Math.abs(maskedFrames[i].t) > 0.4) continue;
+      for (let j = 0; j < JOINT_KEYS.length; j++) {
+        const k = JOINT_KEYS[j];
+        assert.ok(Math.abs(jsOut[i][k][0] - pyRes.pos[i][2 * j]) < 1e-5, `r mismatch at i=${i}, ${k}`);
+        assert.ok(Math.abs(jsOut[i][k][1] - pyRes.pos[i][2 * j + 1]) < 1e-5, `h mismatch at i=${i}, ${k}`);
+        assert.ok(Math.abs(jsOut[i][k][2] - pyRes.conf[i][j]) < 1e-5, `c mismatch at i=${i}, ${k}`);
+      }
+    }
+  });
 });

@@ -38,15 +38,17 @@ N_PHASE_BINS = len(PHASE_BINS)
 
 HYPERPARAMS = {
     "minObsConf": 0.20,
-    "protectConfLow": 0.55,
+    "protectConfLow": 0.45,
+    "cleanProtectConf": 0.65,
     "protectConfHigh": 0.80,
-    "obsSigma": [0.020, 0.020, 0.024, 0.024, 0.018, 0.018],
-    "temporalLambda": 4.0e-4,
+    "obsSigma": [0.007, 0.007, 0.010, 0.010, 0.008, 0.008],
+    "temporalLambda": 1.5e-3,
     "shoulderSmoothLambda": 8.0e-5,
     "windowInnerS": 0.42,
     "windowOuterS": 0.52,
     "pcaMaxModes": 6,
     "pcaSigmaFloor": 0.035,
+    "spatialRidge": 0.00025,
 }
 
 
@@ -483,8 +485,13 @@ def fit_priors(clips):
         mean_k = compute_weighted_mean(Xk, Wk, p_mean, tau_mean=tau_mean)
         R_k = Xk - mean_k[None, :, :]
 
-        if len(idxs) >= 5 or pkey is None:
-            modes_k, var_k = fit_em_pca(R_k, W_coord, HYPERPARAMS["pcaMaxModes"])
+        if len(idxs) >= 6 or pkey is None:
+            n_modes = (
+                min(HYPERPARAMS["pcaMaxModes"], max(1, (len(idxs) - 1) // 2))
+                if pkey is not None
+                else HYPERPARAMS["pcaMaxModes"]
+            )
+            modes_k, var_k = fit_em_pca(R_k, W_coord, n_modes)
         else:
             # Small bucket: inherit parent PCA modes with gently shrunk variance
             modes_k = np.array(priors[pkey]["pcaModes"], dtype=np.float64)
@@ -506,7 +513,9 @@ def fit_priors(clips):
             zn = np.clip(zn, -max_z, max_z)
             R_res[n] = (rn - U_flat @ zn).reshape(N_GRID, N_COORDS)
 
-        covs_k, precs_k = compute_spatial_precision(R_res, W_coord, parent_cov=p_cov)
+        covs_k, precs_k = compute_spatial_precision(
+            R_res, W_coord, parent_cov=p_cov, ridge=HYPERPARAMS["spatialRidge"]
+        )
         covs_cache[key] = covs_k
 
         priors[key] = {
@@ -551,14 +560,35 @@ def interp_grid_sequence(arr, dts, time_grid=TIME_GRID):
     return out
 
 
+def interp_spatial_prec(precs, dt, phase_bins=PHASE_BINS):
+    """Linearly interpolate SPD precision matrices across phase bin centers."""
+    k_max = min(len(precs), len(phase_bins))
+    if k_max <= 1:
+        return precs[0]
+    centers = [0.5 * (phase_bins[b][0] + phase_bins[b][1]) for b in range(k_max)]
+    if dt <= centers[0]:
+        return precs[0]
+    if dt >= centers[-1]:
+        return precs[k_max - 1]
+    for b in range(k_max - 1):
+        if centers[b] <= dt <= centers[b + 1]:
+            u = (dt - centers[b]) / max(1e-6, centers[b + 1] - centers[b])
+            return precs[b] * (1.0 - u) + precs[b + 1] * u
+    return precs[k_max - 1]
+
+
 def complete_clip_window(frames, contact, model):
     """Complete missing/low-confidence joints in a single contact window (mirrors src/strokeModel.js)."""
     hp = model["hyperparams"]
     min_c = hp["minObsConf"]
     p_low = hp["protectConfLow"]
     p_high = hp["protectConfHigh"]
+    clean_high = hp.get("cleanProtectConf", p_high)
     obs_sigma = hp["obsSigma"]
     lam_t = hp["temporalLambda"]
+    time_grid = model.get("timeGrid", TIME_GRID)
+    phase_bins = model.get("phaseBins", PHASE_BINS)
+    grid_step = max(1e-4, time_grid[1] - time_grid[0])
 
     n = len(frames)
     if n == 0:
@@ -568,9 +598,17 @@ def complete_clip_window(frames, contact, model):
     times = np.array([f["t"] for f in frames], dtype=np.float64)
     sh_mid = estimate_shoulder_mid(frames, min_conf=min_c, smooth_lam=hp["shoulderSmoothLambda"])
 
+    dt_span = np.full(n, grid_step, dtype=np.float64)
+    if n >= 2:
+        dt_span[0] = max(1e-4, times[1] - times[0])
+        dt_span[-1] = max(1e-4, times[-1] - times[-2])
+        for i in range(1, n - 1):
+            dt_span[i] = max(1e-4, 0.5 * (times[i + 1] - times[i - 1]))
+
     raw_pos = np.zeros((n, N_COORDS), dtype=np.float64)
     raw_conf = np.zeros((n, N_JOINTS), dtype=np.float64)
     trust = np.zeros((n, N_JOINTS), dtype=np.float64)
+    outlier_score = np.zeros((n, N_JOINTS), dtype=np.float64)
 
     for i, f in enumerate(frames):
         for j, jname in enumerate(JOINTS):
@@ -578,26 +616,62 @@ def complete_clip_window(frames, contact, model):
             raw_pos[i, 2 * j] = r - sh_mid[i, 0]
             raw_pos[i, 2 * j + 1] = h - sh_mid[i, 1]
             raw_conf[i, j] = c
-            trust[i, j] = smoothstep(min_c, p_high, c) if c > min_c else 0.0
+            trust[i, j] = (smoothstep(min_c, p_high, c) ** 1.5) if c > min_c else 0.0
 
-        # Downweight low/medium-confidence anthropometric wrist glitches (> 0.85m from shoulder)
+        # Downweight non-high-confidence anthropometric wrist glitches (> 0.85m from shoulder or > 0.50m from elbow)
         for wr, sh, el in ((0, 4, 2), (1, 5, 3)):
-            if 0.0 < raw_conf[i, wr] < 0.70 and raw_conf[i, sh] >= 0.40:
+            cw = raw_conf[i, wr]
+            if min_c < cw < p_high and raw_conf[i, sh] >= 0.40:
                 d_sh = math.hypot(raw_pos[i, 2 * wr] - raw_pos[i, 2 * sh], raw_pos[i, 2 * wr + 1] - raw_pos[i, 2 * sh + 1])
                 if d_sh > 0.85:
-                    trust[i, wr] *= 0.2
+                    outlier_score[i, wr] = max(outlier_score[i, wr], 0.95)
+                    trust[i, wr] *= 0.05
                 elif raw_conf[i, el] >= 0.40:
                     d_el = math.hypot(raw_pos[i, 2 * wr] - raw_pos[i, 2 * el], raw_pos[i, 2 * wr + 1] - raw_pos[i, 2 * el + 1])
                     if d_el > 0.50:
-                        trust[i, wr] *= 0.2
+                        outlier_score[i, wr] = max(outlier_score[i, wr], 0.95)
+                        trust[i, wr] *= 0.05
 
     prior = select_prior(model, contact["kind"], contact["hand"], contact["twoHanded"])
-    mean_seq = interp_grid_sequence(prior["mean"], dts)  # (n, 12)
+    mean_seq = interp_grid_sequence(prior["mean"], dts, time_grid)  # (n, 12)
+
+    # Downweight temporal-jump outliers below protectConfHigh against stronger neighbor residuals
+    if n >= 3:
+        for j in range(N_JOINTS):
+            for i in range(n):
+                c = raw_conf[i, j]
+                if c <= min_c or c >= p_high:
+                    continue
+                anchor_min = max(0.60, c)
+                li = -1
+                for k in range(i - 1, -1, -1):
+                    if raw_conf[k, j] >= anchor_min and times[i] - times[k] <= 0.28:
+                        li = k
+                        break
+                ri = -1
+                for k in range(i + 1, n):
+                    if raw_conf[k, j] >= anchor_min and times[k] - times[i] <= 0.28:
+                        ri = k
+                        break
+                if li >= 0 and ri >= 0:
+                    u = (times[i] - times[li]) / max(1e-6, times[ri] - times[li])
+                    pred_r = mean_seq[i, 2 * j] + (raw_pos[li, 2 * j] - mean_seq[li, 2 * j]) + (
+                        (raw_pos[ri, 2 * j] - mean_seq[ri, 2 * j]) - (raw_pos[li, 2 * j] - mean_seq[li, 2 * j])
+                    ) * u
+                    pred_h = mean_seq[i, 2 * j + 1] + (raw_pos[li, 2 * j + 1] - mean_seq[li, 2 * j + 1]) + (
+                        (raw_pos[ri, 2 * j + 1] - mean_seq[ri, 2 * j + 1]) - (raw_pos[li, 2 * j + 1] - mean_seq[li, 2 * j + 1])
+                    ) * u
+                    dt_gap = times[ri] - times[li]
+                    tol = (0.09 + 1.05 * dt_gap) * (0.80 + 0.45 * smoothstep(0.30, p_high, c))
+                    dev = math.hypot(raw_pos[i, 2 * j] - pred_r, raw_pos[i, 2 * j + 1] - pred_h)
+                    if dev > tol:
+                        s = smoothstep(tol, tol * 1.8, dev)
+                        outlier_score[i, j] = max(outlier_score[i, j], s)
+                        trust[i, j] *= (1.0 - 0.95 * s)
 
     modes = np.asarray(prior["pcaModes"], dtype=np.float64)  # (M, K, 12)
     pca_var = np.asarray(prior["pcaVar"], dtype=np.float64)
     M = modes.shape[0]
-    rate_scale = max(1.0, n / float(N_GRID))
 
     obs_w = np.zeros((n, N_COORDS), dtype=np.float64)
     for i in range(n):
@@ -606,12 +680,13 @@ def complete_clip_window(frames, contact, model):
             obs_w[i, 2 * j] = w_val
             obs_w[i, 2 * j + 1] = w_val
 
-    # Step 1: Global trajectory PCA MAP projection
+    # Step 1: Global trajectory PCA MAP projection (continuous-time weighted)
     traj_prior = mean_seq.copy()
     if M > 0:
-        U_seq = np.stack([interp_grid_sequence(modes[m], dts) for m in range(M)], axis=2)  # (n, 12, M)
+        U_seq = np.stack([interp_grid_sequence(modes[m], dts, time_grid) for m in range(M)], axis=2)  # (n, 12, M)
         U_flat = U_seq.reshape(n * N_COORDS, M)
-        w_flat = (obs_w / rate_scale).reshape(-1)
+        dt_scale = np.repeat(dt_span / grid_step, N_COORDS)
+        w_flat = obs_w.reshape(-1) * dt_scale
         res_flat = (raw_pos - mean_seq).reshape(-1)
         UW = U_flat.T * w_flat[None, :]
         A = UW @ U_flat + np.diag(1.0 / np.maximum(pca_var, 1e-4))
@@ -626,7 +701,7 @@ def complete_clip_window(frames, contact, model):
     e_spatial = np.zeros((n, N_COORDS), dtype=np.float64)
     var_post = np.zeros((n, N_COORDS), dtype=np.float64)
     for i in range(n):
-        P = precs[phase_bin_index(dts[i])]
+        P = interp_spatial_prec(precs, dts[i], phase_bins)
         wi = obs_w[i]
         A = P + np.diag(wi)
         ri = raw_pos[i] - traj_prior[i]
@@ -636,12 +711,6 @@ def complete_clip_window(frames, contact, model):
         var_post[i] = np.maximum(np.diag(A_inv), 1e-5)
 
     # Step 3: Temporal residual spline bridging anchors + spatial observations
-    dt_span = np.ones(n, dtype=np.float64)
-    if n >= 2:
-        dt_span[0] = max(1e-4, times[1] - times[0])
-        dt_span[-1] = max(1e-4, times[-1] - times[-2])
-        for i in range(1, n - 1):
-            dt_span[i] = max(1e-4, 0.5 * (times[i + 1] - times[i - 1]))
     e_smooth = np.zeros((n, N_COORDS), dtype=np.float64)
     for c in range(N_COORDS):
         wt_c = dt_span / var_post[:, c]
@@ -657,7 +726,13 @@ def complete_clip_window(frames, contact, model):
 
             rr, rh, rc = f[jname]
             sigma_xy = math.sqrt(0.5 * (var_post[i, 2 * j] + var_post[i, 2 * j + 1]))
-            pred_c = clamp(0.76 * math.exp(-sigma_xy / 0.22), 0.25, 0.78)
+            min_dt = 0.5
+            for k in range(n):
+                if raw_conf[k, j] >= 0.55 and outlier_score[k, j] < 0.5:
+                    d = abs(times[k] - times[i])
+                    if d < min_dt:
+                        min_dt = d
+            pred_c = clamp(0.76 * math.exp(-sigma_xy / 0.22) * math.exp(-min_dt / 0.22), 0.20, 0.78)
             if rc >= p_high:
                 completed[i, 2 * j] = rr
                 completed[i, 2 * j + 1] = rh
@@ -667,7 +742,7 @@ def complete_clip_window(frames, contact, model):
                 completed[i, 2 * j + 1] = pred_h
                 out_conf[i, j] = max(rc, pred_c)
             else:
-                protect = smoothstep(p_low, p_high, rc)
+                protect = smoothstep(p_low, clean_high, rc) * (1.0 - outlier_score[i, j])
                 eff_w = 1.0 - protect
                 completed[i, 2 * j] = rr + (pred_r - rr) * eff_w
                 completed[i, 2 * j + 1] = rh + (pred_h - rh) * eff_w

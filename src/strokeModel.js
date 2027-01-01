@@ -5,10 +5,11 @@ const MIN_DT_S = 1e-4;
 
 const DEFAULT_HYPERPARAMS = {
   minObsConf: 0.2,
-  protectConfLow: 0.55,
+  protectConfLow: 0.45,
+  cleanProtectConf: 0.65,
   protectConfHigh: 0.8,
-  obsSigma: [0.02, 0.02, 0.024, 0.024, 0.018, 0.018],
-  temporalLambda: 4.0e-4,
+  obsSigma: [0.007, 0.007, 0.01, 0.01, 0.008, 0.008],
+  temporalLambda: 1.5e-3,
   shoulderSmoothLambda: 8.0e-5,
   windowInnerS: 0.42,
   windowOuterS: 0.52,
@@ -368,11 +369,38 @@ function phaseBinIndex(dt, phaseBins) {
   return dt < phaseBins[0][0] ? 0 : phaseBins.length - 1;
 }
 
+function interpSpatialPrec(spatialPrec, dt, phaseBins) {
+  const kMax = Math.min(spatialPrec.length, phaseBins.length);
+  if (kMax <= 1) return spatialPrec[0];
+  if (dt <= 0.5 * (phaseBins[0][0] + phaseBins[0][1])) return spatialPrec[0];
+  const lastC = 0.5 * (phaseBins[kMax - 1][0] + phaseBins[kMax - 1][1]);
+  if (dt >= lastC) return spatialPrec[kMax - 1];
+  for (let b = 0; b < kMax - 1; b++) {
+    const c0 = 0.5 * (phaseBins[b][0] + phaseBins[b][1]);
+    const c1 = 0.5 * (phaseBins[b + 1][0] + phaseBins[b + 1][1]);
+    if (dt >= c0 && dt <= c1) {
+      const u = (dt - c0) / Math.max(1e-6, c1 - c0);
+      const P0 = spatialPrec[b];
+      const P1 = spatialPrec[b + 1];
+      const out = new Array(N_COORDS);
+      for (let r = 0; r < N_COORDS; r++) {
+        const row = new Float64Array(N_COORDS);
+        for (let c = 0; c < N_COORDS; c++) {
+          row[c] = P0[r][c] * (1 - u) + P1[r][c] * u;
+        }
+        out[r] = row;
+      }
+      return out;
+    }
+  }
+  return spatialPrec[kMax - 1];
+}
+
 function completeWindow(slice, contact, model) {
   const hp = { ...DEFAULT_HYPERPARAMS, ...(model.hyperparams || {}) };
   const phaseBins = Array.isArray(model.phaseBins) && model.phaseBins.length ? model.phaseBins : DEFAULT_PHASE_BINS;
   const timeGrid = model.timeGrid;
-  const nGrid = timeGrid.length;
+  const gridStep = Math.max(MIN_DT_S, timeGrid[1] - timeGrid[0]);
   const n = slice.length;
 
   const times = new Float64Array(n);
@@ -382,10 +410,20 @@ function completeWindow(slice, contact, model) {
     dts[i] = slice[i].t - contact.t;
   }
 
+  const dtSpan = new Float64Array(n).fill(gridStep);
+  if (n >= 2) {
+    dtSpan[0] = Math.max(MIN_DT_S, times[1] - times[0]);
+    dtSpan[n - 1] = Math.max(MIN_DT_S, times[n - 1] - times[n - 2]);
+    for (let i = 1; i < n - 1; i++) {
+      dtSpan[i] = Math.max(MIN_DT_S, 0.5 * (times[i + 1] - times[i - 1]));
+    }
+  }
+
   const shMid = estimateShoulderMid(slice, hp.minObsConf, hp.shoulderSmoothLambda);
   const rawPos = new Float64Array(n * N_COORDS);
   const rawConf = new Float64Array(n * N_JOINTS);
   const trust = new Float64Array(n * N_JOINTS);
+  const outlierScore = new Float64Array(n * N_JOINTS);
 
   for (let i = 0; i < n; i++) {
     const item = slice[i];
@@ -396,10 +434,10 @@ function completeWindow(slice, contact, model) {
       rawPos[i * N_COORDS + 2 * j] = r - shR;
       rawPos[i * N_COORDS + 2 * j + 1] = h - shH;
       rawConf[i * N_JOINTS + j] = c;
-      trust[i * N_JOINTS + j] = c > hp.minObsConf ? smoothstep(hp.minObsConf, hp.protectConfHigh, c) : 0;
+      trust[i * N_JOINTS + j] = c > hp.minObsConf ? Math.pow(smoothstep(hp.minObsConf, hp.protectConfHigh, c), 1.5) : 0;
     }
 
-    // Attenuate low/medium-confidence wrist glitches that violate reach limits.
+    // Attenuate non-high-confidence wrist glitches that violate reach limits.
     const pairs = [
       [0, 4, 2],
       [1, 5, 3],
@@ -407,20 +445,22 @@ function completeWindow(slice, contact, model) {
     for (let p = 0; p < pairs.length; p++) {
       const [wr, sh, el] = pairs[p];
       const cw = rawConf[i * N_JOINTS + wr];
-      if (cw > 0 && cw < 0.7 && rawConf[i * N_JOINTS + sh] >= 0.4) {
+      if (cw > hp.minObsConf && cw < hp.protectConfHigh && rawConf[i * N_JOINTS + sh] >= 0.4) {
         const dSh = Math.hypot(
           rawPos[i * N_COORDS + 2 * wr] - rawPos[i * N_COORDS + 2 * sh],
           rawPos[i * N_COORDS + 2 * wr + 1] - rawPos[i * N_COORDS + 2 * sh + 1]
         );
         if (dSh > 0.85) {
-          trust[i * N_JOINTS + wr] *= 0.2;
+          outlierScore[i * N_JOINTS + wr] = Math.max(outlierScore[i * N_JOINTS + wr], 0.95);
+          trust[i * N_JOINTS + wr] *= 0.05;
         } else if (rawConf[i * N_JOINTS + el] >= 0.4) {
           const dEl = Math.hypot(
             rawPos[i * N_COORDS + 2 * wr] - rawPos[i * N_COORDS + 2 * el],
             rawPos[i * N_COORDS + 2 * wr + 1] - rawPos[i * N_COORDS + 2 * el + 1]
           );
           if (dEl > 0.5) {
-            trust[i * N_JOINTS + wr] *= 0.2;
+            outlierScore[i * N_JOINTS + wr] = Math.max(outlierScore[i * N_JOINTS + wr], 0.95);
+            trust[i * N_JOINTS + wr] *= 0.05;
           }
         }
       }
@@ -428,7 +468,54 @@ function completeWindow(slice, contact, model) {
   }
 
   const prior = selectPrior(model, contact);
-  const trajPrior = interpGrid2D(prior.mean, dts, timeGrid);
+  const meanSeq = interpGrid2D(prior.mean, dts, timeGrid);
+
+  // Downweight temporal-jump outliers below protectConfHigh against stronger neighbor residuals.
+  if (n >= 3) {
+    for (let j = 0; j < N_JOINTS; j++) {
+      for (let i = 0; i < n; i++) {
+        const c = rawConf[i * N_JOINTS + j];
+        if (c <= hp.minObsConf || c >= hp.protectConfHigh) continue;
+        const anchorMin = Math.max(0.6, c);
+        let li = -1;
+        for (let k = i - 1; k >= 0; k--) {
+          if (rawConf[k * N_JOINTS + j] >= anchorMin && times[i] - times[k] <= 0.28) {
+            li = k;
+            break;
+          }
+        }
+        let ri = -1;
+        for (let k = i + 1; k < n; k++) {
+          if (rawConf[k * N_JOINTS + j] >= anchorMin && times[k] - times[i] <= 0.28) {
+            ri = k;
+            break;
+          }
+        }
+        if (li >= 0 && ri >= 0) {
+          const u = (times[i] - times[li]) / Math.max(1e-6, times[ri] - times[li]);
+          const liR = rawPos[li * N_COORDS + 2 * j] - meanSeq[li * N_COORDS + 2 * j];
+          const liH = rawPos[li * N_COORDS + 2 * j + 1] - meanSeq[li * N_COORDS + 2 * j + 1];
+          const riR = rawPos[ri * N_COORDS + 2 * j] - meanSeq[ri * N_COORDS + 2 * j];
+          const riH = rawPos[ri * N_COORDS + 2 * j + 1] - meanSeq[ri * N_COORDS + 2 * j + 1];
+          const predR = meanSeq[i * N_COORDS + 2 * j] + lerp(liR, riR, u);
+          const predH = meanSeq[i * N_COORDS + 2 * j + 1] + lerp(liH, riH, u);
+          const dtGap = times[ri] - times[li];
+          const tol = (0.09 + 1.05 * dtGap) * (0.8 + 0.45 * smoothstep(0.3, hp.protectConfHigh, c));
+          const dev = Math.hypot(
+            rawPos[i * N_COORDS + 2 * j] - predR,
+            rawPos[i * N_COORDS + 2 * j + 1] - predH
+          );
+          if (dev > tol) {
+            const s = smoothstep(tol, tol * 1.8, dev);
+            outlierScore[i * N_JOINTS + j] = Math.max(outlierScore[i * N_JOINTS + j], s);
+            trust[i * N_JOINTS + j] *= 1 - 0.95 * s;
+          }
+        }
+      }
+    }
+  }
+
+  const trajPrior = Float64Array.from(meanSeq);
 
   const obsW = new Float64Array(n * N_COORDS);
   for (let i = 0; i < n; i++) {
@@ -441,12 +528,11 @@ function completeWindow(slice, contact, model) {
     }
   }
 
-  // Step 1: Global trajectory PCA MAP projection
+  // Step 1: Global trajectory PCA MAP projection (continuous-time weighted)
   const modes = Array.isArray(prior.pcaModes) ? prior.pcaModes : [];
   const pcaVar = Array.isArray(prior.pcaVar) ? prior.pcaVar : [];
   const M = Math.min(modes.length, pcaVar.length);
   if (M > 0) {
-    const rateScale = Math.max(1, n / nGrid);
     const USeq = new Array(M);
     for (let m = 0; m < M; m++) {
       USeq[m] = interpGrid2D(modes[m], dts, timeGrid);
@@ -456,16 +542,20 @@ function completeWindow(slice, contact, model) {
     for (let m = 0; m < M; m++) {
       A[m][m] = 1 / Math.max(1e-4, pcaVar[m]);
     }
-    const totalLen = n * N_COORDS;
-    for (let idx = 0; idx < totalLen; idx++) {
-      const w = obsW[idx] / rateScale;
-      if (w <= 0) continue;
-      const res = rawPos[idx] - trajPrior[idx];
-      for (let m1 = 0; m1 < M; m1++) {
-        const u1 = USeq[m1][idx];
-        b[m1] += w * u1 * res;
-        for (let m2 = m1; m2 < M; m2++) {
-          A[m1][m2] += w * u1 * USeq[m2][idx];
+    for (let i = 0; i < n; i++) {
+      const dtScale = dtSpan[i] / gridStep;
+      const base = i * N_COORDS;
+      for (let c = 0; c < N_COORDS; c++) {
+        const idx = base + c;
+        const w = obsW[idx] * dtScale;
+        if (w <= 0) continue;
+        const res = rawPos[idx] - meanSeq[idx];
+        for (let m1 = 0; m1 < M; m1++) {
+          const u1 = USeq[m1][idx];
+          b[m1] += w * u1 * res;
+          for (let m2 = m1; m2 < M; m2++) {
+            A[m1][m2] += w * u1 * USeq[m2][idx];
+          }
         }
       }
     }
@@ -479,6 +569,7 @@ function completeWindow(slice, contact, model) {
       const maxZ = 3 * Math.sqrt(Math.max(1e-4, pcaVar[m]));
       z[m] = clamp(z[m], -maxZ, maxZ);
     }
+    const totalLen = n * N_COORDS;
     for (let idx = 0; idx < totalLen; idx++) {
       let delta = 0;
       for (let m = 0; m < M; m++) delta += USeq[m][idx] * z[m];
@@ -493,18 +584,8 @@ function completeWindow(slice, contact, model) {
   const wi = new Float64Array(N_COORDS);
   const rhs = new Float64Array(N_COORDS);
 
-  const dtSpan = new Float64Array(n).fill(1);
-  if (n >= 2) {
-    dtSpan[0] = Math.max(MIN_DT_S, times[1] - times[0]);
-    dtSpan[n - 1] = Math.max(MIN_DT_S, times[n - 1] - times[n - 2]);
-    for (let i = 1; i < n - 1; i++) {
-      dtSpan[i] = Math.max(MIN_DT_S, 0.5 * (times[i + 1] - times[i - 1]));
-    }
-  }
-
   for (let i = 0; i < n; i++) {
-    const bin = phaseBinIndex(dts[i], phaseBins);
-    const P = prior.spatialPrec[Math.min(bin, prior.spatialPrec.length - 1)];
+    const P = interpSpatialPrec(prior.spatialPrec, dts[i], phaseBins);
     const base = i * N_COORDS;
     for (let c = 0; c < N_COORDS; c++) {
       wi[c] = obsW[base + c];
@@ -536,11 +617,22 @@ function completeWindow(slice, contact, model) {
       const vR = varPost[i * N_COORDS + 2 * j];
       const vH = varPost[i * N_COORDS + 2 * j + 1];
       const sigmaXY = Math.sqrt(0.5 * (vR + vH));
-      confOut[i * N_JOINTS + j] = clamp(0.76 * Math.exp(-sigmaXY / 0.22), 0.25, 0.78);
+      let minDt = 0.5;
+      for (let k = 0; k < n; k++) {
+        if (rawConf[k * N_JOINTS + j] >= 0.55 && outlierScore[k * N_JOINTS + j] < 0.5) {
+          const d = Math.abs(times[k] - times[i]);
+          if (d < minDt) minDt = d;
+        }
+      }
+      confOut[i * N_JOINTS + j] = clamp(
+        0.76 * Math.exp(-sigmaXY / 0.22) * Math.exp(-minDt / 0.22),
+        0.2,
+        0.78
+      );
     }
   }
 
-  return { pos: posOut, conf: confOut };
+  return { pos: posOut, conf: confOut, anom: outlierScore };
 }
 
 /**
@@ -558,6 +650,7 @@ export function applyStrokeModel(samples, contacts, model, side) {
   const hp = { ...DEFAULT_HYPERPARAMS, ...(model.hyperparams || {}) };
   const outerS = hp.windowOuterS ?? 0.52;
   const innerS = hp.windowInnerS ?? 0.42;
+  const cleanHigh = hp.cleanProtectConf ?? hp.protectConfHigh;
 
   const cloned = cloneSamples(samples);
   const indexed = [];
@@ -574,6 +667,7 @@ export function applyStrokeModel(samples, contacts, model, side) {
   const accR = new Float64Array(m * N_JOINTS);
   const accH = new Float64Array(m * N_JOINTS);
   const accConf = new Float64Array(m * N_JOINTS);
+  const accAnom = new Float64Array(m * N_JOINTS);
   const accW = new Float64Array(m * N_JOINTS);
 
   for (let ci = 0; ci < normContacts.length; ci++) {
@@ -600,16 +694,18 @@ export function applyStrokeModel(samples, contacts, model, side) {
       slice[k - startIdx] = indexed[k].sample;
     }
 
-    const { pos, conf } = completeWindow(slice, contact, model);
+    const { pos, conf, anom } = completeWindow(slice, contact, model);
     for (let k = startIdx; k < endIdx; k++) {
       const local = k - startIdx;
       const wWin = 1 - smoothstep(innerS, outerS, Math.abs(slice[local].t - contact.t));
       if (wWin <= 0) continue;
       for (let j = 0; j < N_JOINTS; j++) {
         const slot = k * N_JOINTS + j;
+        const lslot = local * N_JOINTS + j;
         accR[slot] += wWin * pos[local * N_COORDS + 2 * j];
         accH[slot] += wWin * pos[local * N_COORDS + 2 * j + 1];
-        accConf[slot] += wWin * conf[local * N_JOINTS + j];
+        accConf[slot] += wWin * conf[lslot];
+        accAnom[slot] += wWin * anom[lslot];
         accW[slot] += wWin;
       }
     }
@@ -630,10 +726,11 @@ export function applyStrokeModel(samples, contacts, model, side) {
         const predR = accR[slot] / wSum;
         const predH = accH[slot] / wSum;
         const predC = accConf[slot] / wSum;
+        const anom = accAnom[slot] / wSum;
         if (rc <= hp.minObsConf) {
           outSample[jname] = [predR, predH, clamp(Math.max(rc, predC * normW), 0, 1)];
         } else {
-          const protect = smoothstep(hp.protectConfLow, hp.protectConfHigh, rc);
+          const protect = smoothstep(hp.protectConfLow, cleanHigh, rc) * (1 - anom);
           const effW = normW * (1 - protect);
           outSample[jname] = [
             lerp(rr, predR, effW),
