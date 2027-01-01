@@ -1,0 +1,16 @@
+﻿<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Baseline • Tennis POV</title><link rel="stylesheet" href="/src/style.css">
+<header><strong>◒ &nbsp; BASELINE</strong><span>TENNIS POV</span><label class="btn">＋ Open footage<input id="file" type="file" accept="video/*" hidden></label></header>
+<main><section><div class="bar"><b id="name">Sample rally</b><div><button id="near" class="on">Near</button><button id="far">Far</button></div></div>
+<div id="view"><small id="tag">01 &nbsp; / &nbsp; NEAR COURT</small></div>
+<div class="bar"><button id="play" class="on">Play</button><input id="seek" type="range" min="0" max="4.44" value="0" step=".001"><output id="time"></output></div>
+<div id="stats"></div></section>
+<aside><b>Rally editor</b><p id="help">Open a fixed-camera clip with all four doubles corners visible. Your video stays on this device.</p>
+<div id="source" hidden><video muted playsinline></video><canvas id="marks"></canvas></div>
+<div id="edit" hidden><div class="bar"><button id="prev">−33 ms</button><button id="next">+33 ms</button><button id="undo">Undo</button></div>
+<select id="mode"><option value="near">Near player · feet</option><option value="far">Far player · feet</option><option value="bounce">Bounce</option><option value="nearHit">Near contact</option><option value="farHit">Far contact</option><option value="ball">Ball waypoint</option></select>
+<label>Ball height (m) <input id="height" type="number" value="1" min=".033" max="15" step="any"></label><p id="count"></p></div>
+<hr><b>Spin model</b><p>Adjust vertical acceleration between marked points. Positive values simulate topspin.</p>
+<input id="spin" type="range" min="-5" max="8" value="0" step=".5"><output id="force"></output>
+<hr><p>Estimated flight and running speed. Arm swings are animated from contact times.</p><button id="demo">Load sample</button></aside></main>
+<script type="module" src="/src/main.js"></script></html>

@@ -1,0 +1,374 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, describe, it } from 'node:test';
+import { prepareArmTrack } from '../src/armTrack.js';
+import { contactsFor } from '../src/model.js';
+import { applyStrokeModel } from '../src/strokeModel.js';
+
+const JOINT_KEYS = ['rw', 'lw', 're', 'le', 'rs', 'ls'];
+
+// Generate a physically plausible curved swing clip relative to a varying shoulder height.
+function makeSyntheticClip({
+  id,
+  source,
+  side = 'near',
+  kind = 'ground',
+  hand = 'forehand',
+  twoHanded = false,
+  fps = 25,
+  shoulderHeight = 1.32,
+  reachBias = 0,
+  heightBias = 0,
+  poison = false,
+}) {
+  const dir = hand === 'forehand' ? 1 : -1;
+  const frames = [];
+  const step = 1 / fps;
+  for (let t = -0.5; t <= 0.5 + 1e-6; t += step) {
+    const tt = Number(t.toFixed(4));
+    const crouch = -0.08 * Math.exp(-0.5 * (tt / 0.18) ** 2);
+    const shY = shoulderHeight + crouch;
+    const shX = 0.04 * Math.sin(tt * 3);
+    const yaw = -dir * 0.4 * Math.sin(tt * Math.PI);
+    const shHalf = 0.18 * Math.cos(yaw);
+
+    // Curved whip arc in shoulder-relative space (fails straight linear interpolation)
+    const whip = Math.exp(-0.5 * ((tt - 0.02) / 0.14) ** 2);
+    const sweep = Math.sin(tt * 4.2);
+    let rwR = dir * (0.28 * sweep + 0.34 * whip) + reachBias;
+    let rwH = shY - 0.34 + 0.28 * Math.sin((tt + 0.22) * 3.1) + 0.18 * whip + heightBias;
+    const reR = 0.55 * rwR + dir * 0.12;
+    const reH = shY - 0.16 + 0.42 * (rwH - (shY - 0.2));
+
+    let lwR = twoHanded ? rwR - dir * 0.06 : -dir * 0.22 + 0.05 * Math.cos(tt * 3);
+    let lwH = twoHanded ? rwH + 0.05 : shY - 0.28 + 0.06 * Math.sin(tt * 2);
+    const leR = 0.55 * lwR - dir * 0.1;
+    const leH = shY - 0.16 + 0.45 * (lwH - (shY - 0.2));
+
+    if (poison) {
+      rwR = 42.0;
+      rwH = -15.0;
+      lwR = -35.0;
+      lwH = 25.0;
+    }
+
+    frames.push({
+      t: tt,
+      rw: [Number(rwR.toFixed(4)), Number(rwH.toFixed(4)), 0.94],
+      lw: [Number(lwR.toFixed(4)), Number(lwH.toFixed(4)), 0.92],
+      re: [Number(reR.toFixed(4)), Number(reH.toFixed(4)), 0.96],
+      le: [Number(leR.toFixed(4)), Number(leH.toFixed(4)), 0.95],
+      rs: [Number((shX + shHalf).toFixed(4)), Number(shY.toFixed(4)), 0.99],
+      ls: [Number((shX - shHalf).toFixed(4)), Number(shY.toFixed(4)), 0.99],
+    });
+  }
+  return { id, source, side, kind, hand, twoHanded, frames };
+}
+
+function buildSyntheticDataset() {
+  const clips = [];
+  const sources = [
+    'Match A · Paris',
+    'Match B · Rome',
+    'Match C · Madrid',
+    'Match D · Vienna',
+    'Match E · Shanghai',
+    'Match F · London',
+  ];
+
+  for (let s = 0; s < sources.length; s++) {
+    const source = sources[s];
+    const fps = s % 2 === 0 ? 25 : 30;
+    const shH = 1.24 + (s % 3) * 0.08;
+    const reach = (s - 2.5) * 0.025;
+    clips.push(
+      makeSyntheticClip({
+        id: `ext-${s}-fh1`,
+        source,
+        side: 'near',
+        kind: 'ground',
+        hand: 'forehand',
+        twoHanded: false,
+        fps,
+        shoulderHeight: shH,
+        reachBias: reach,
+        heightBias: 0.02 * ((s % 2) - 0.5),
+      }),
+      makeSyntheticClip({
+        id: `ext-${s}-fh2`,
+        source,
+        side: 'far',
+        kind: 'ground',
+        hand: 'forehand',
+        twoHanded: false,
+        fps,
+        shoulderHeight: shH + 0.04,
+        reachBias: -reach * 0.5,
+      }),
+      makeSyntheticClip({
+        id: `ext-${s}-bh2h`,
+        source,
+        side: s % 2 === 0 ? 'near' : 'far',
+        kind: 'ground',
+        hand: 'backhand',
+        twoHanded: true,
+        fps,
+        shoulderHeight: shH,
+        reachBias: reach,
+      }),
+      makeSyntheticClip({
+        id: `ext-${s}-slice`,
+        source,
+        side: 'near',
+        kind: 'slice',
+        hand: 'backhand',
+        twoHanded: false,
+        fps,
+        shoulderHeight: shH - 0.03,
+      })
+    );
+  }
+
+  // Add poisoned ao-* and Sinner vs Rune Melbourne clips that MUST be excluded.
+  clips.push(
+    makeSyntheticClip({
+      id: 'ao-01',
+      source: 'Sinner vs Rune · Melbourne',
+      side: 'near',
+      kind: 'ground',
+      hand: 'forehand',
+      twoHanded: false,
+      poison: true,
+    }),
+    makeSyntheticClip({
+      id: 'custom-melbourne-id',
+      source: 'Sinner vs Rune · Melbourne',
+      side: 'far',
+      kind: 'ground',
+      hand: 'backhand',
+      twoHanded: true,
+      poison: true,
+    }),
+    makeSyntheticClip({
+      id: 'ao-99',
+      source: 'Other Source Label',
+      side: 'near',
+      kind: 'ground',
+      hand: 'forehand',
+      twoHanded: false,
+      poison: true,
+    })
+  );
+
+  return clips;
+}
+
+describe('train_strokes.py and applyStrokeModel end-to-end', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tennis-pov-stroke-model-'));
+  const posesPath = path.join(tmpDir, 'poses.json');
+  const modelPath = path.join(tmpDir, 'stroke-model.json');
+  const dataset = buildSyntheticDataset();
+  fs.writeFileSync(posesPath, JSON.stringify(dataset), 'utf8');
+
+  execFileSync('python', ['analysis/train_strokes.py', '--input', posesPath, '--output', modelPath], {
+    cwd: process.cwd(),
+    stdio: 'pipe',
+  });
+  const model = JSON.parse(fs.readFileSync(modelPath, 'utf8'));
+
+  after(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('excludes all ao-* and Sinner-Rune Melbourne clips and exposes clean trainingIds', () => {
+    assert.ok(Array.isArray(model.trainingIds));
+    assert.equal(model.trainingIds.length, 24);
+    assert.equal(model.excludedCount, 3);
+    assert.ok(!model.trainingIds.some((id) => id.startsWith('ao-')));
+    assert.ok(!model.trainingIds.includes('custom-melbourne-id'));
+    assert.ok(!model.sources.some((s) => /melbourne/i.test(s) || (/sinner/i.test(s) && /rune/i.test(s))));
+
+    // Poisoned coordinates (42, -15) must not leak into any learned prior mean.
+    for (const prior of Object.values(model.priors)) {
+      for (const row of prior.mean) {
+        for (const val of row) {
+          assert.ok(Math.abs(val) < 2.0, `unexpected poisoned mean value: ${val}`);
+        }
+      }
+    }
+  });
+
+  it('validates held-out source-grouped masked wrist CV better than linear and spline baselines', () => {
+    const v = model.validation;
+    assert.equal(v.nSources, 6);
+    assert.ok(v.nWindows > 40);
+    assert.ok(v.nMaskedFrames > 200);
+    assert.equal(v.highConfMaxDriftCm, 0);
+    assert.ok(
+      v.modelMeanCm < v.linearMeanCm,
+      `expected model (${v.modelMeanCm} cm) to beat linear (${v.linearMeanCm} cm)`
+    );
+    assert.ok(
+      v.modelMeanCm < v.splineMeanCm,
+      `expected model (${v.modelMeanCm} cm) to beat spline (${v.splineMeanCm} cm)`
+    );
+  });
+
+  it('returns an unmutated copy when model is absent or invalid', () => {
+    const clip = makeSyntheticClip({ id: 'q', source: 'unseen', hand: 'forehand' });
+    const samples = clip.frames.map((f) => ({ ...f, t: f.t + 10.0 }));
+    const snap = JSON.stringify(samples);
+    const contacts = [{ t: 10.0, hand: 'forehand', kind: 'ground', twoHanded: false }];
+
+    for (const badModel of [null, undefined, {}, { timeGrid: [0] }]) {
+      const out = applyStrokeModel(samples, contacts, badModel, 'near');
+      assert.notEqual(out, samples);
+      assert.notEqual(out[0], samples[0]);
+      assert.notEqual(out[0].rw, samples[0].rw);
+      assert.deepEqual(out, samples);
+    }
+    assert.equal(JSON.stringify(samples), snap);
+    assert.deepEqual(applyStrokeModel([], contacts, model, 'near'), []);
+  });
+
+  it('completes occluded and low-confidence wrists smoothly while protecting high-confidence detections', () => {
+    const heldOut = makeSyntheticClip({
+      id: 'unseen-match',
+      source: 'Unseen Tournament',
+      side: 'near',
+      kind: 'ground',
+      hand: 'forehand',
+      twoHanded: false,
+      shoulderHeight: 1.4,
+      reachBias: 0.03,
+    });
+
+    const contactT = 12.5;
+    const gtSamples = heldOut.frames.map((f) => ({ ...f, t: Number((f.t + contactT).toFixed(4)) }));
+    const masked = gtSamples.map((f) => {
+      const dt = f.t - contactT;
+      const copy = {
+        t: f.t,
+        rw: [...f.rw],
+        lw: [...f.lw],
+        re: [...f.re],
+        le: [...f.le],
+        rs: [...f.rs],
+        ls: [...f.ls],
+      };
+      // Occlude rw around contact [-0.14, +0.14] and inject a low-conf outlier at dt = -0.20
+      if (dt >= -0.14 && dt <= 0.14) {
+        copy.rw = [0, 0, 0];
+      } else if (Math.abs(dt + 0.2) < 0.025) {
+        copy.rw = [copy.rw[0] - 0.55, copy.rw[1] + 0.45, 0.15];
+      }
+      return copy;
+    });
+
+    // Build contacts via contactsFor() to verify exact integration contract.
+    const tracks = {
+      near: [
+        [10.0, 0.0, 12.0, 0],
+        [15.0, 0.0, 12.0, 0],
+      ],
+      far: [
+        [10.0, 0.0, -12.0, 0],
+        [15.0, 0.0, -12.0, 0],
+      ],
+      ball: [
+        [12.0, 0.5, 11.2, 1.0],
+        [13.0, 0.5, 11.2, 1.0],
+      ],
+    };
+    const contacts = contactsFor(tracks, { near: [contactT], far: [] }, () => ({ dx: 0, dy: 0 }), [
+      { t: contactT, side: 'near', hand: 'forehand', kind: 'ground', twoHanded: false },
+    ]);
+
+    const completed = applyStrokeModel(masked, contacts, model, 'near');
+    assert.equal(completed.length, masked.length);
+
+    let modErrSum = 0;
+    let linErrSum = 0;
+    let maskedCount = 0;
+    const preAnchor = gtSamples.find((s) => Math.abs(s.t - (contactT - 0.24)) < 0.025);
+    const postAnchor = gtSamples.find((s) => Math.abs(s.t - (contactT + 0.2)) < 0.025);
+
+    for (let i = 0; i < gtSamples.length; i++) {
+      const s = completed[i];
+      const gt = gtSamples[i];
+      const raw = masked[i];
+      assert.equal(s.t, gt.t);
+      for (const k of JOINT_KEYS) {
+        assert.equal(s[k].length, 3);
+        assert.ok(s[k].every(Number.isFinite));
+        assert.ok(s[k][2] >= 0 && s[k][2] <= 1);
+      }
+
+      // High-confidence detections (c >= 0.80) must be preserved identically.
+      if (raw.rw[2] >= 0.8) {
+        assert.deepEqual(s.rw, raw.rw);
+      }
+
+      // Occluded/low-confidence wrist frames must be completed cleanly and beat linear baseline.
+      const dt = gt.t - contactT;
+      if (dt >= -0.14 && dt <= 0.14) {
+        assert.ok(s.rw[2] >= 0.35, `expected meaningful completed confidence, got ${s.rw[2]}`);
+        const modErr = Math.hypot(s.rw[0] - gt.rw[0], s.rw[1] - gt.rw[1]);
+        const u = (gt.t - preAnchor.t) / (postAnchor.t - preAnchor.t);
+        const linR = preAnchor.rw[0] + (postAnchor.rw[0] - preAnchor.rw[0]) * u;
+        const linH = preAnchor.rw[1] + (postAnchor.rw[1] - preAnchor.rw[1]) * u;
+        const linErr = Math.hypot(linR - gt.rw[0], linH - gt.rw[1]);
+        modErrSum += modErr;
+        linErrSum += linErr;
+        maskedCount++;
+      }
+    }
+
+    assert.ok(maskedCount >= 5);
+    assert.ok(
+      modErrSum < linErrSum * 0.75,
+      `expected >=25% improvement over linear baseline: model=${(modErrSum / maskedCount).toFixed(3)} vs linear=${(linErrSum / maskedCount).toFixed(3)}`
+    );
+
+    // Output must pass cleanly into prepareArmTrack with smooth 50fps trajectory.
+    const trackFn = prepareArmTrack(completed, contacts.near);
+    let prev = null;
+    for (let t = contactT - 0.45; t <= contactT + 0.45; t += 0.02) {
+      const cur = trackFn(t);
+      assert.ok(cur.rw.every(Number.isFinite));
+      if (prev) {
+        const step = Math.hypot(cur.rw[0] - prev.rw[0], cur.rw[1] - prev.rw[1]);
+        assert.ok(step < 0.08, `unexpected wrist discontinuity ${step.toFixed(4)} m at t=${t.toFixed(2)}`);
+      }
+      prev = cur;
+    }
+  });
+
+  it('handles overlapping contacts and preserves order on unsorted samples', () => {
+    const clipA = makeSyntheticClip({ id: 'a', source: 'x', hand: 'forehand' });
+    const clipB = makeSyntheticClip({ id: 'b', source: 'x', hand: 'backhand', twoHanded: true });
+    const samples = [
+      ...clipA.frames.slice(0, 12).map((f) => ({ ...f, t: Number((f.t + 5.0).toFixed(4)) })),
+      ...clipB.frames.slice(10).map((f) => ({ ...f, t: Number((f.t + 5.45).toFixed(4)) })),
+    ];
+    samples[6].rw = [0, 0, 0];
+    samples[15].lw = [0, 0, 0];
+
+    const reversed = samples.slice().reverse();
+    const contacts = [
+      { t: 5.0, hand: 'forehand', kind: 'ground', twoHanded: false },
+      { t: 5.45, hand: 'backhand', kind: 'ground', twoHanded: true },
+    ];
+    const outRev = applyStrokeModel(reversed, contacts, model, 'near');
+    assert.equal(outRev.length, reversed.length);
+    for (let i = 0; i < reversed.length; i++) {
+      assert.equal(outRev[i].t, reversed[i].t);
+      for (const k of JOINT_KEYS) {
+        assert.ok(outRev[i][k].every(Number.isFinite));
+      }
+    }
+  });
+});

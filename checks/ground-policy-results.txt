@@ -1,0 +1,50 @@
+Held-out evaluation: data=corrected.json, model=stroke-model.json, trainingIds=75 (ao-* & Sinner Rune excluded)
+
+Overall
+all held-out confident wrists        n= 880  base= 17.21 cm  model= 15.13 cm  delta=  -2.08 cm  chg= 658  win= 382
+
+By wrist
+rw                                   n= 431  base= 17.71 cm  model= 15.44 cm  delta=  -2.27 cm  chg= 322  win= 183
+lw                                   n= 449  base= 16.73 cm  model= 14.84 cm  delta=  -1.90 cm  chg= 336  win= 199
+
+By phase
+preparation                          n= 287  base= 15.00 cm  model= 15.15 cm  delta=  +0.15 cm  chg= 215  win= 106
+contact                              n= 280  base= 18.66 cm  model= 14.55 cm  delta=  -4.10 cm  chg= 212  win= 139
+followthrough                        n= 313  base= 17.95 cm  model= 15.64 cm  delta=  -2.31 cm  chg= 231  win= 137
+
+By shot type
+backhand ground 2H                   n= 352  base= 16.51 cm  model= 12.69 cm  delta=  -3.81 cm  chg= 352  win= 218
+forehand ground 1H                   n= 282  base= 19.18 cm  model= 17.68 cm  delta=  -1.50 cm  chg= 282  win= 151
+backhand slice 1H                    n=  78  base= 12.12 cm  model= 12.12 cm  delta=  +0.00 cm  chg=   0  win=   0
+forehand volley 1H                   n=  70  base= 16.71 cm  model= 16.71 cm  delta=  +0.00 cm  chg=   0  win=   0
+forehand lob 1H                      n=  50  base= 19.64 cm  model= 19.64 cm  delta=  +0.00 cm  chg=   0  win=   0
+backhand ground 1H                   n=  24  base= 18.37 cm  model= 15.60 cm  delta=  -2.77 cm  chg=  24  win=  13
+forehand drop 1H                     n=  24  base= 16.34 cm  model= 16.34 cm  delta=  -0.00 cm  chg=   0  win=   0
+
+By phase / shot type
+preparation | backhand ground 2H     n= 124  base= 11.59 cm  model= 11.27 cm  delta=  -0.33 cm  chg= 124  win=  61
+contact | backhand ground 2H         n= 102  base= 19.70 cm  model= 14.94 cm  delta=  -4.76 cm  chg= 102  win=  69
+followthrough | backhand ground 2H   n= 126  base= 18.75 cm  model= 12.27 cm  delta=  -6.48 cm  chg= 126  win=  88
+preparation | forehand ground 1H     n=  85  base= 20.24 cm  model= 21.36 cm  delta=  +1.11 cm  chg=  85  win=  41
+contact | forehand ground 1H         n= 102  base= 19.90 cm  model= 14.57 cm  delta=  -5.34 cm  chg= 102  win=  62
+followthrough | forehand ground 1H   n=  95  base= 17.44 cm  model= 17.74 cm  delta=  +0.29 cm  chg=  95  win=  48
+preparation | backhand slice 1H      n=  28  base= 12.21 cm  model= 12.21 cm  delta=  +0.00 cm  chg=   0  win=   0
+contact | backhand slice 1H          n=  23  base= 10.92 cm  model= 10.92 cm  delta=  -0.00 cm  chg=   0  win=   0
+followthrough | backhand slice 1H    n=  27  base= 13.05 cm  model= 13.05 cm  delta=  +0.00 cm  chg=   0  win=   0
+preparation | forehand lob 1H        n=  16  base= 15.41 cm  model= 15.41 cm  delta=  +0.00 cm  chg=   0  win=   0
+contact | forehand lob 1H            n=  15  base= 13.01 cm  model= 13.01 cm  delta=  +0.00 cm  chg=   0  win=   0
+followthrough | forehand lob 1H      n=  19  base= 28.42 cm  model= 28.42 cm  delta=  -0.00 cm  chg=   0  win=   0
+preparation | backhand ground 1H     n=   6  base= 21.73 cm  model= 19.67 cm  delta=  -2.06 cm  chg=   6  win=   4
+contact | backhand ground 1H         n=   8  base= 26.18 cm  model= 11.27 cm  delta= -14.92 cm  chg=   8  win=   8
+followthrough | backhand ground 1H   n=  10  base= 10.10 cm  model= 16.62 cm  delta=  +6.52 cm  chg=  10  win=   1
+preparation | forehand volley 1H     n=  21  base= 16.08 cm  model= 16.08 cm  delta=  +0.00 cm  chg=   0  win=   0
+contact | forehand volley 1H         n=  23  base= 18.37 cm  model= 18.37 cm  delta=  +0.00 cm  chg=   0  win=   0
+followthrough | forehand volley 1H   n=  26  base= 15.75 cm  model= 15.75 cm  delta=  +0.00 cm  chg=   0  win=   0
+preparation | forehand drop 1H       n=   7  base= 12.83 cm  model= 12.83 cm  delta=  -0.00 cm  chg=   0  win=   0
+contact | forehand drop 1H           n=   7  base= 15.08 cm  model= 15.08 cm  delta=  +0.00 cm  chg=   0  win=   0
+followthrough | forehand drop 1H     n=  10  base= 19.67 cm  model= 19.67 cm  delta=  +0.00 cm  chg=   0  win=   0
+
+Changed real samples (unmasked corrected.json)
+near   frames=1337  changedJoints=404/8022  changedWrists=219/2674  changedConfWrists=117/2302
+far    frames=1337  changedJoints=480/8022  changedWrists=232/2674  changedConfWrists=129/2418
+total  frames=2674  changedJoints=884/16044  changedWrists=451/5348  changedConfWrists=246/4720

@@ -1,0 +1,86 @@
+[
+  {
+    "t": 9.16,
+    "side": "near",
+    "hand": "backhand",
+    "confidence": "high"
+  },
+  {
+    "t": 10.48,
+    "side": "far",
+    "hand": "backhand",
+    "confidence": "high"
+  },
+  {
+    "t": 11.46,
+    "side": "near",
+    "hand": "backhand",
+    "confidence": "high"
+  },
+  {
+    "t": 12.48,
+    "side": "far",
+    "hand": "backhand",
+    "confidence": "high"
+  },
+  {
+    "t": 13.84,
+    "side": "near",
+    "hand": "forehand",
+    "confidence": "high"
+  },
+  {
+    "t": 15.06,
+    "side": "far",
+    "hand": "forehand",
+    "confidence": "high"
+  },
+  {
+    "t": 16.4,
+    "side": "near",
+    "hand": "forehand",
+    "confidence": "high"
+  },
+  {
+    "t": 17.76,
+    "side": "far",
+    "hand": "backhand",
+    "confidence": "high"
+  },
+  {
+    "t": 19.12,
+    "side": "near",
+    "hand": "backhand",
+    "confidence": "high"
+  },
+  {
+    "t": 20.28,
+    "side": "far",
+    "hand": "backhand",
+    "confidence": "high"
+  },
+  {
+    "t": 21.56,
+    "side": "near",
+    "hand": "backhand",
+    "confidence": "high"
+  },
+  {
+    "t": 22.7,
+    "side": "far",
+    "hand": "backhand",
+    "confidence": "high"
+  },
+  {
+    "t": 24.4,
+    "side": "near",
+    "hand": "backhand",
+    "confidence": "high"
+  },
+  {
+    "t": 25.72,
+    "side": "far",
+    "hand": "forehand",
+    "confidence": "medium"
+  }
+]

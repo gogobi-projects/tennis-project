@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TV Tennis Reference Film Room</title>
+  <link rel="stylesheet" href="viewer.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div>
+        <h1>TV TENNIS FILM ROOM</h1>
+        <p class="subtitle">Broadcast stroke reference &amp; contact-sync archive</p>
+      </div>
+    </div>
+
+    <div class="dataset-pills" id="dataset-stats" aria-live="polite"></div>
+
+    <div class="topbar-actions">
+      <div class="segmented" role="group" aria-label="View mode">
+        <button type="button" id="mode-single" class="seg-btn is-active" aria-pressed="true">Single</button>
+        <button type="button" id="mode-compare" class="seg-btn" aria-pressed="false">Compare A / B</button>
+      </div>
+      <button type="button" id="help-toggle" class="ghost-btn" aria-expanded="false" aria-controls="shortcuts-panel">Shortcuts ?</button>
+    </div>
+  </header>
+
+  <section id="shortcuts-panel" class="shortcuts-panel" hidden aria-label="Keyboard shortcuts">
+    <div class="shortcuts-grid">
+      <span><kbd>Space</kbd> Play / Pause</span>
+      <span><kbd>C</kbd> Seek to Contact</span>
+      <span><kbd>&larr;</kbd> <kbd>&rarr;</kbd> Step &plusmn;1 frame</span>
+      <span><kbd>Shift</kbd>+<kbd>&larr;</kbd>/<kbd>&rarr;</kbd> Step &plusmn;5 frames</span>
+      <span><kbd>L</kbd> Cycle Loop Mode</span>
+      <span><kbd>1</kbd>–<kbd>5</kbd> Speed (0.1&times;–1&times;)</span>
+      <span><kbd>X</kbd> Toggle Compare</span>
+      <span><kbd>[</kbd> <kbd>]</kbd> Prev / Next Shot</span>
+      <span><kbd>/</kbd> Search Catalog</span>
+      <span><kbd>M</kbd> Mute / Unmute</span>
+    </div>
+  </section>
+
+  <main class="workspace">
+    <section class="stage-column" aria-label="Film room stage">
+      <div id="catalog-banner" class="banner" hidden role="status"></div>
+
+      <div id="decks-grid" class="decks-grid is-single">
+        <!-- Deck A -->
+        <article id="deck-a" class="deck-card" data-slot="A">
+          <div class="deck-head">
+            <div class="deck-title-group">
+              <span class="slot-badge slot-a">A</span>
+              <div class="deck-title-wrap">
+                <strong class="deck-title" id="deck-a-title">No stroke loaded</strong>
+                <span class="deck-meta" id="deck-a-meta">Select a stroke from the reference bin</span>
+              </div>
+            </div>
+            <div class="deck-flags" id="deck-a-flags"></div>
+          </div>
+
+          <div class="video-frame" id="deck-a-frame">
+            <video id="video-a" muted playsinline preload="metadata"></video>
+            <div class="hud-top">
+              <span class="hud-pill" id="deck-a-delta">Δt +0.000s</span>
+              <span class="hud-pill hud-frame" id="deck-a-frame-idx">0f</span>
+            </div>
+            <div class="hud-bottom">
+              <span class="hud-pill hud-time" id="deck-a-time">0.000s / 0.000s</span>
+              <span class="hud-pill hud-state" id="deck-a-state" hidden></span>
+            </div>
+            <div class="deck-overlay" id="deck-a-overlay">
+              <div class="overlay-inner">
+                <strong>No clip selected</strong>
+                <span>Pick a stroke from the reference bin</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="deck-provenance" id="deck-a-provenance"></div>
+        </article>
+
+        <!-- Deck B (visible in Compare mode) -->
+        <article id="deck-b" class="deck-card" data-slot="B" hidden>
+          <div class="deck-head">
+            <div class="deck-title-group">
+              <span class="slot-badge slot-b">B</span>
+              <div class="deck-title-wrap">
+                <strong class="deck-title" id="deck-b-title">No comparison stroke</strong>
+                <span class="deck-meta" id="deck-b-meta">Click "+ B" on any stroke card to compare</span>
+              </div>
+            </div>
+            <div class="deck-head-right">
+              <div class="deck-flags" id="deck-b-flags"></div>
+              <button type="button" id="swap-decks" class="mini-btn" title="Swap Deck A and Deck B">Swap A&harr;B</button>
+            </div>
+          </div>
+
+          <div class="video-frame" id="deck-b-frame">
+            <video id="video-b" muted playsinline preload="metadata"></video>
+            <div class="hud-top">
+              <span class="hud-pill" id="deck-b-delta">Δt +0.000s</span>
+              <span class="hud-pill hud-frame" id="deck-b-frame-idx">0f</span>
+            </div>
+            <div class="hud-bottom">
+              <span class="hud-pill hud-time" id="deck-b-time">0.000s / 0.000s</span>
+              <span class="hud-pill hud-state" id="deck-b-state" hidden></span>
+            </div>
+            <div class="deck-overlay" id="deck-b-overlay">
+              <div class="overlay-inner">
+                <strong>Compare slot B empty</strong>
+                <span>Use "+ B" on any stroke card</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="deck-provenance" id="deck-b-provenance"></div>
+        </article>
+      </div>
+
+      <!-- Synchronized Film Room Transport -->
+      <section class="transport-bar" aria-label="Playback and contact controls">
+        <div class="scrubber-row">
+          <span class="scrub-label" id="scrub-min">-0.00s</span>
+          <div class="scrubber-track-wrap">
+            <input id="scrubber" type="range" min="-2" max="2" step="0.001" value="0" aria-label="Timeline relative to contact">
+            <div id="contact-marker" class="contact-marker" title="Contact point (Δt = 0.000s)"></div>
+          </div>
+          <span class="scrub-label" id="scrub-max">+0.00s</span>
+        </div>
+
+        <div class="controls-row">
+          <div class="control-group">
+            <button type="button" id="btn-play" class="primary-btn" title="Play / Pause (Space)">Play</button>
+            <button type="button" id="btn-contact" class="accent-btn" title="Seek to contact frame (C)">Contact</button>
+            <div class="step-group" role="group" aria-label="Frame step">
+              <button type="button" id="btn-step-back5" class="ctrl-btn" title="Step back 5 frames (Shift+Left)">-5f</button>
+              <button type="button" id="btn-step-back" class="ctrl-btn" title="Step back 1 frame (Left)">-1f</button>
+              <button type="button" id="btn-step-fwd" class="ctrl-btn" title="Step forward 1 frame (Right)">+1f</button>
+              <button type="button" id="btn-step-fwd5" class="ctrl-btn" title="Step forward 5 frames (Shift+Right)">+5f</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="speed-group" role="group" aria-label="Slow motion speed">
+              <button type="button" class="speed-btn" data-rate="0.1">0.1&times;</button>
+              <button type="button" class="speed-btn" data-rate="0.25">0.25&times;</button>
+              <button type="button" class="speed-btn" data-rate="0.5">0.5&times;</button>
+              <button type="button" class="speed-btn" data-rate="0.75">0.75&times;</button>
+              <button type="button" class="speed-btn is-active" data-rate="1">1&times;</button>
+            </div>
+
+            <button type="button" id="btn-loop" class="ctrl-btn is-active" title="Cycle loop mode (L)">Loop: Clip</button>
+            <button type="button" id="btn-mute" class="ctrl-btn" title="Toggle audio mute (M)">Muted</button>
+          </div>
+        </div>
+      </section>
+    </section>
+
+    <!-- Reference Filter & Catalog Sidebar -->
+    <aside class="catalog-column" aria-label="Stroke filters and catalog">
+      <div class="filter-panel">
+        <div class="search-row">
+          <input id="search-input" type="search" placeholder="Search id, source, notes, shot... (/)" aria-label="Search strokes">
+          <button type="button" id="clear-filters" class="mini-btn" hidden>Reset</button>
+        </div>
+
+        <div class="quick-bar">
+          <button type="button" id="btn-rare-only" class="chip-btn chip-rare" aria-pressed="false" title="Show only non-groundstroke rare shots">Rare Shots Only</button>
+          <select id="sort-select" aria-label="Sort strokes">
+            <option value="ground">Sort: Groundstrokes first</option>
+            <option value="rare">Sort: Rare first</option>
+            <option value="time">Sort: Time (asc)</option>
+            <option value="source">Sort: Source</option>
+            <option value="confidence">Sort: High confidence</option>
+          </select>
+        </div>
+
+        <div class="facet-group">
+          <span class="facet-label">Shot Kind <small>(rarest first)</small></span>
+          <div id="filter-kind" class="chip-list"></div>
+        </div>
+
+        <div class="facet-row">
+          <div class="facet-group">
+            <span class="facet-label">Hand</span>
+            <div id="filter-hand" class="chip-list"></div>
+          </div>
+          <div class="facet-group">
+            <span class="facet-label">Grip</span>
+            <div id="filter-grip" class="chip-list"></div>
+          </div>
+        </div>
+
+        <div class="facet-row">
+          <div class="facet-group">
+            <span class="facet-label">Side</span>
+            <div id="filter-side" class="chip-list"></div>
+          </div>
+          <div class="facet-group">
+            <span class="facet-label">Confidence</span>
+            <div id="filter-confidence" class="chip-list"></div>
+          </div>
+        </div>
+
+        <div class="facet-group">
+          <label class="facet-label" for="filter-source">Source Broadcast</label>
+          <select id="filter-source">
+            <option value="all">All sources</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="catalog-header">
+        <strong id="results-count">0 strokes</strong>
+        <span class="catalog-hint" id="assign-hint">Click card to load A &middot; "+ B" to compare</span>
+      </div>
+
+      <div id="stroke-list" class="stroke-list" role="list"></div>
+    </aside>
+  </main>
+
+  <script src="catalog.js"></script>
+  <script src="viewer.js"></script>
+</body>
+</html>

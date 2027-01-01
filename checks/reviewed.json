@@ -1,0 +1,62 @@
+[
+  {
+    "t": 10.16,
+    "side": "far",
+    "hand": "forehand"
+  },
+  {
+    "t": 11.32,
+    "side": "near",
+    "hand": "backhand"
+  },
+  {
+    "t": 12.68,
+    "side": "far",
+    "hand": "forehand"
+  },
+  {
+    "t": 13.8,
+    "side": "near",
+    "hand": "backhand"
+  },
+  {
+    "t": 15.48,
+    "side": "far",
+    "hand": "forehand"
+  },
+  {
+    "t": 16.68,
+    "side": "near",
+    "hand": "forehand"
+  },
+  {
+    "t": 18.08,
+    "side": "far",
+    "hand": "backhand"
+  },
+  {
+    "t": 19.4,
+    "side": "near",
+    "hand": "backhand"
+  },
+  {
+    "t": 20.64,
+    "side": "far",
+    "hand": "backhand"
+  },
+  {
+    "t": 21.88,
+    "side": "near",
+    "hand": "backhand"
+  },
+  {
+    "t": 23.08,
+    "side": "far",
+    "hand": "backhand"
+  },
+  {
+    "t": 24.24,
+    "side": "near",
+    "hand": "backhand"
+  }
+]

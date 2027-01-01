@@ -1,0 +1,282 @@
+[
+  {
+    "t": 7.417,
+    "side": "far",
+    "hand": "forehand",
+    "kind": "ground",
+    "twoHanded": false,
+    "confidence": "high"
+  },
+  {
+    "t": 8.605,
+    "side": "near",
+    "hand": "backhand",
+    "kind": "ground",
+    "twoHanded": true,
+    "confidence": "high"
+  },
+  {
+    "t": 10.202,
+    "side": "far",
+    "hand": "forehand",
+    "kind": "ground",
+    "twoHanded": false,
+    "confidence": "high"
+  },
+  {
+    "t": 11.312,
+    "side": "near",
+    "hand": "backhand",
+    "kind": "ground",
+    "twoHanded": true,
+    "confidence": "high"
+  },
+  {
+    "t": 12.697,
+    "side": "far",
+    "hand": "forehand",
+    "kind": "ground",
+    "twoHanded": false,
+    "confidence": "high"
+  },
+  {
+    "t": 13.772,
+    "side": "near",
+    "hand": "forehand",
+    "kind": "ground",
+    "twoHanded": false,
+    "confidence": "high"
+  },
+  {
+    "t": 15.485,
+    "side": "far",
+    "hand": "forehand",
+    "kind": "ground",
+    "twoHanded": false,
+    "confidence": "high"
+  },
+  {
+    "t": 16.657,
+    "side": "near",
+    "hand": "forehand",
+    "kind": "ground",
+    "twoHanded": false,
+    "confidence": "high"
+  },
+  {
+    "t": 18.089,
+    "side": "far",
+    "hand": "backhand",
+    "kind": "ground",
+    "twoHanded": true,
+    "confidence": "high"
+  },
+  {
+    "t": 19.429,
+    "side": "near",
+    "hand": "backhand",
+    "kind": "ground",
+    "twoHanded": true,
+    "confidence": "high"
+  },
+  {
+    "t": 20.627,
+    "side": "far",
+    "hand": "backhand",
+    "kind": "ground",
+    "twoHanded": true,
+    "confidence": "high"
+  },
+  {
+    "t": 21.888,
+    "side": "near",
+    "hand": "backhand",
+    "kind": "ground",
+    "twoHanded": true,
+    "confidence": "high"
+  },
+  {
+    "t": 23.128,
+    "side": "far",
+    "hand": "backhand",
+    "kind": "ground",
+    "twoHanded": true,
+    "confidence": "high"
+  },
+  {
+    "t": 24.267,
+    "side": "near",
+    "hand": "backhand",
+    "kind": "ground",
+    "twoHanded": true,
+    "confidence": "high"
+  },
+  {
+    "t": 25.781,
+    "side": "far",
+    "hand": "forehand",
+    "kind": "ground",
+    "twoHanded": false,
+    "confidence": "high"
+  },
+  {
+    "t": 26.932,
+    "side": "near",
+    "hand": "forehand",
+    "kind": "ground",
+    "twoHanded": false,
+    "confidence": "high"
+  },
+  {
+    "t": 28.395,
+    "side": "far",
+    "hand": "forehand",
+    "kind": "ground",
+    "twoHanded": false,
+    "confidence": "high"
+  },
+  {
+    "t": 29.576,
+    "side": "near",
+    "hand": "backhand",
+    "kind": "ground",
+    "twoHanded": true,
+    "confidence": "high"
+  },
+  {
+    "t": 30.808,
+    "side": "far",
+    "hand": "backhand",
+    "kind": "ground",
+    "twoHanded": true,
+    "confidence": "high"
+  },
+  {
+    "t": 31.944,
+    "side": "near",
+    "hand": "backhand",
+    "kind": "ground",
+    "twoHanded": true,
+    "confidence": "high"
+  },
+  {
+    "t": 33.116,
+    "side": "far",
+    "hand": "backhand",
+    "kind": "ground",
+    "twoHanded": true,
+    "confidence": "high"
+  },
+  {
+    "t": 34.48,
+    "side": "near",
+    "hand": "backhand",
+    "kind": "slice",
+    "twoHanded": false,
+    "confidence": "high"
+  },
+  {
+    "t": 36.36,
+    "side": "far",
+    "hand": "backhand",
+    "kind": "ground",
+    "twoHanded": false,
+    "confidence": "medium"
+  },
+  {
+    "t": 37.72,
+    "side": "near",
+    "hand": "backhand",
+    "kind": "ground",
+    "twoHanded": true,
+    "confidence": "high"
+  },
+  {
+    "t": 38.299,
+    "side": "far",
+    "hand": "forehand",
+    "kind": "volley",
+    "twoHanded": false,
+    "confidence": "high"
+  },
+  {
+    "t": 39.319,
+    "side": "near",
+    "hand": "forehand",
+    "kind": "ground",
+    "twoHanded": false,
+    "confidence": "high"
+  },
+  {
+    "t": 40.0,
+    "side": "far",
+    "hand": "forehand",
+    "kind": "volley",
+    "twoHanded": false,
+    "confidence": "medium"
+  },
+  {
+    "t": 40.955,
+    "side": "near",
+    "hand": "forehand",
+    "kind": "lob",
+    "twoHanded": false,
+    "confidence": "high"
+  },
+  {
+    "t": 43.73,
+    "side": "far",
+    "hand": "forehand",
+    "kind": "lob",
+    "twoHanded": false,
+    "confidence": "medium"
+  },
+  {
+    "t": 48.456,
+    "side": "near",
+    "hand": "forehand",
+    "kind": "ground",
+    "twoHanded": false,
+    "confidence": "high"
+  },
+  {
+    "t": 50.323,
+    "side": "far",
+    "hand": "backhand",
+    "kind": "ground",
+    "twoHanded": true,
+    "confidence": "high"
+  },
+  {
+    "t": 51.946,
+    "side": "near",
+    "hand": "backhand",
+    "kind": "slice",
+    "twoHanded": false,
+    "confidence": "high"
+  },
+  {
+    "t": 53.6,
+    "side": "far",
+    "hand": "forehand",
+    "kind": "drop",
+    "twoHanded": false,
+    "confidence": "low"
+  },
+  {
+    "t": 55.857,
+    "side": "near",
+    "hand": "backhand",
+    "kind": "slice",
+    "twoHanded": false,
+    "confidence": "high"
+  },
+  {
+    "t": 57.151,
+    "side": "far",
+    "hand": "forehand",
+    "kind": "volley",
+    "twoHanded": false,
+    "confidence": "medium"
+  }
+]

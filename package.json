@@ -1,0 +1,30 @@
+{
+  "name": "tennis-pov",
+  "version": "1.0.0",
+  "description": "Local tennis rally reconstruction and first-person replay",
+  "scripts": {
+    "test": "node --test",
+    "dev": "vite",
+    "build": "vite build",
+    "smoke": "node checks/replay.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gogobi-projects/tennis-project.git"
+  },
+  "keywords": [],
+  "author": "",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/gogobi-projects/tennis-project/issues"
+  },
+  "homepage": "https://github.com/gogobi-projects/tennis-project#readme",
+  "dependencies": {
+    "three": "^0.188.0",
+    "vite": "^8.4.6"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1"
+  },
+  "private": true
+}
