@@ -59,3 +59,5 @@ No paired model is enabled in existing replays by default.
 [Calibrated EgoHumans tennis pairs and evaluation](egohumans.md) ? [EOAD availability and metadata](eoad.md)
 
 [Motion-capture reference extraction and attribution](mocap.md)
+
+[THETIS skeleton stroke classification and evaluation](thetis.md)
