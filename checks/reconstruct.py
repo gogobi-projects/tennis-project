@@ -73,6 +73,7 @@ def main():
         run(sys.executable,'analysis/refit.py')
         run(sys.executable,'analysis/flight.py')
         run(sys.executable,'analysis/arms.py')
+        run(sys.executable,'analysis/racket.py')
     if args.from_stage != 'verify':
         run('node','checks/compare.mjs')
         run('node','checks/contacts.mjs','arms.json')
