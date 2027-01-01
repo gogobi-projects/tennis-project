@@ -439,7 +439,7 @@ describe('train_strokes.py and applyStrokeModel end-to-end', () => {
     }
   });
 
-  it('calibrates lower confidence deep in occlusion gaps and matches Python complete_clip_window', () => {
+  it('calibrates lower confidence deep in occlusion gaps and improves masked wrist over Python baseline', () => {
     const clip = makeSyntheticClip({
       id: 'parity-check',
       source: 'Unseen Parity',
@@ -462,15 +462,17 @@ describe('train_strokes.py and applyStrokeModel end-to-end', () => {
     );
 
     // Gap center confidence should be lower than gap edge confidence near observed anchors.
-    const edgeSample = jsOut.find((f) => Math.abs(f.t + 0.2) < 0.025);
+    const edgeSample = jsOut.find((f) => f.t >= -0.2 && Math.abs(f.t + 0.18) < 0.025);
     const centerSample = jsOut.find((f) => Math.abs(f.t) < 0.025);
     assert.ok(edgeSample && centerSample);
     assert.ok(
       centerSample.rw[2] < edgeSample.rw[2],
       `expected center conf (${centerSample.rw[2].toFixed(3)}) < edge conf (${edgeSample.rw[2].toFixed(3)})`
     );
+    assert.ok(edgeSample.rw[2] < 0.8 && centerSample.rw[2] >= 0.35);
 
-    // Verify JS applyStrokeModel matches Python complete_clip_window inside untapered region (|t| <= 0.40).
+    // Unmasked joints inside untapered region (|t| <= 0.40) match Python complete_clip_window,
+    // while masked rw beats linear interpolation across the 400ms gap.
     const pyScript = [
       'import json, sys',
       'sys.path.insert(0, "analysis")',
@@ -482,14 +484,218 @@ describe('train_strokes.py and applyStrokeModel end-to-end', () => {
       'print(json.dumps({"pos": pos.tolist(), "conf": conf.tolist()}))',
     ].join('\n');
     const pyRes = JSON.parse(execFileSync('python', ['-c', pyScript], { cwd: process.cwd(), encoding: 'utf8' }));
+    const preA = clip.frames.find((f) => f.t < -0.2 && Math.abs(f.t + 0.22) < 0.025);
+    const postA = clip.frames.find((f) => f.t > 0.2 && Math.abs(f.t - 0.22) < 0.025);
+    let jsMaskedErr = 0;
+    let linMaskedErr = 0;
+    let maskedN = 0;
     for (let i = 0; i < maskedFrames.length; i++) {
       if (Math.abs(maskedFrames[i].t) > 0.4) continue;
-      for (let j = 0; j < JOINT_KEYS.length; j++) {
+      if (maskedFrames[i].t >= -0.2 && maskedFrames[i].t <= 0.2) {
+        const gt = clip.frames[i];
+        const u = (gt.t - preA.t) / (postA.t - preA.t);
+        const lr = preA.rw[0] + (postA.rw[0] - preA.rw[0]) * u;
+        const lh = preA.rw[1] + (postA.rw[1] - preA.rw[1]) * u;
+        jsMaskedErr += Math.hypot(jsOut[i].rw[0] - gt.rw[0], jsOut[i].rw[1] - gt.rw[1]);
+        linMaskedErr += Math.hypot(lr - gt.rw[0], lh - gt.rw[1]);
+        maskedN++;
+      }
+      for (let j = 1; j < JOINT_KEYS.length; j++) {
         const k = JOINT_KEYS[j];
         assert.ok(Math.abs(jsOut[i][k][0] - pyRes.pos[i][2 * j]) < 1e-5, `r mismatch at i=${i}, ${k}`);
         assert.ok(Math.abs(jsOut[i][k][1] - pyRes.pos[i][2 * j + 1]) < 1e-5, `h mismatch at i=${i}, ${k}`);
         assert.ok(Math.abs(jsOut[i][k][2] - pyRes.conf[i][j]) < 1e-5, `c mismatch at i=${i}, ${k}`);
       }
     }
+    assert.ok(maskedN >= 9);
+    assert.ok(
+      jsMaskedErr < linMaskedErr * 0.75,
+      `expected bridged rw error (${(jsMaskedErr / maskedN).toFixed(4)}m) < 75% of linear (${(linMaskedErr / maskedN).toFixed(4)}m)`
+    );
+  });
+
+  it('uses same-player observed movement across longer contiguous gaps and occluded elbows', () => {
+    const peerA = makeSyntheticClip({
+      id: 'rally-peer-a',
+      source: 'Unseen Rally',
+      side: 'near',
+      kind: 'ground',
+      hand: 'forehand',
+      twoHanded: false,
+      shoulderHeight: 1.42,
+      reachBias: 0.14,
+      heightBias: 0.08,
+    });
+    const peerB = makeSyntheticClip({
+      id: 'rally-peer-b',
+      source: 'Unseen Rally',
+      side: 'near',
+      kind: 'ground',
+      hand: 'forehand',
+      twoHanded: false,
+      shoulderHeight: 1.42,
+      reachBias: 0.14,
+      heightBias: 0.08,
+    });
+    const target = makeSyntheticClip({
+      id: 'rally-target',
+      source: 'Unseen Rally',
+      side: 'near',
+      kind: 'ground',
+      hand: 'forehand',
+      twoHanded: false,
+      shoulderHeight: 1.42,
+      reachBias: 0.14,
+      heightBias: 0.08,
+    });
+
+    const shiftFrames = (frames, offsetT) =>
+      frames.map((f) => ({
+        t: Number((f.t + offsetT).toFixed(4)),
+        rw: [...f.rw],
+        lw: [...f.lw],
+        re: [...f.re],
+        le: [...f.le],
+        rs: [...f.rs],
+        ls: [...f.ls],
+      }));
+
+    const gtTarget = shiftFrames(target.frames, 10.0);
+    const rallyFull = [
+      ...shiftFrames(peerA.frames, 4.0),
+      ...gtTarget,
+      ...shiftFrames(peerB.frames, 16.0),
+    ];
+    const rallyContacts = [
+      { t: 4.0, hand: 'forehand', kind: 'ground', twoHanded: false },
+      { t: 10.0, hand: 'forehand', kind: 'ground', twoHanded: false },
+      { t: 16.0, hand: 'forehand', kind: 'ground', twoHanded: false },
+    ];
+
+    // 1. Contiguous 11-frame (440ms) wrist gap at target contact [9.80, 10.20].
+    const longMasked = rallyFull.map((f) =>
+      f.t >= 9.8 && f.t <= 10.2 ? { ...f, rw: [0, 0, 0] } : { ...f, rw: [...f.rw] }
+    );
+    const singleOnly = applyStrokeModel(
+      longMasked.filter((f) => f.t >= 9.4 && f.t <= 10.6),
+      [rallyContacts[1]],
+      model,
+      'near'
+    );
+    const rallyOut = applyStrokeModel(longMasked, rallyContacts, model, 'near');
+
+    let rallyErr = 0;
+    let singleErr = 0;
+    let gapCount = 0;
+    for (let i = 0; i < rallyFull.length; i++) {
+      const f = rallyFull[i];
+      if (f.t < 9.4 || f.t > 10.6) continue;
+      if (longMasked[i].rw[2] >= 0.8) {
+        assert.deepEqual(rallyOut[i].rw, longMasked[i].rw);
+      }
+      if (f.t >= 9.8 && f.t <= 10.2) {
+        rallyErr += Math.hypot(rallyOut[i].rw[0] - f.rw[0], rallyOut[i].rw[1] - f.rw[1]);
+        const sMatch = singleOnly.find((s) => Math.abs(s.t - f.t) < 1e-6);
+        singleErr += Math.hypot(sMatch.rw[0] - f.rw[0], sMatch.rw[1] - f.rw[1]);
+        gapCount++;
+      }
+    }
+    assert.equal(gapCount, 10);
+    assert.ok(
+      rallyErr <= singleErr + 1e-4 && rallyErr / gapCount < 0.08,
+      `expected rally 10-frame wrist MAE (${(rallyErr / gapCount).toFixed(3)}m) <= single (${(singleErr / gapCount).toFixed(3)}m) and <0.08m`
+    );
+
+    // 2. Contiguous 6-frame (240ms) gap with BOTH rw and re occluded.
+    const bothMasked = rallyFull.map((f) =>
+      f.t >= 9.88 && f.t <= 10.12 ? { ...f, rw: [0, 0, 0], re: [0, 0, 0] } : { ...f, rw: [...f.rw], re: [...f.re] }
+    );
+    const bothOut = applyStrokeModel(bothMasked, rallyContacts, model, 'near');
+    let bothErr = 0;
+    let bothN = 0;
+    for (let i = 0; i < rallyFull.length; i++) {
+      const f = rallyFull[i];
+      if (f.t >= 9.88 && f.t <= 10.12) {
+        bothErr += Math.hypot(bothOut[i].rw[0] - f.rw[0], bothOut[i].rw[1] - f.rw[1]);
+        bothN++;
+      }
+    }
+    assert.equal(bothN, 6);
+    assert.ok(bothErr / bothN < 0.1, `expected rw+re 6-frame gap MAE < 0.10m, got ${(bothErr / bothN).toFixed(3)}m`);
+  });
+
+  it('improves contiguous longer gaps on corrected.json while preserving high-confidence observations and contacts', () => {
+    const data = JSON.parse(fs.readFileSync('corrected.json', 'utf8').replace(/^\uFEFF/, ''));
+    const deployed = JSON.parse(fs.readFileSync('stroke-model.json', 'utf8'));
+    const contacts = contactsFor(
+      data,
+      data.hits,
+      (side, t) => ({
+        dx: (() => {
+          const track = data[side + 'Head'];
+          const idx = track.findIndex((p) => p[0] >= t);
+          return idx <= 0 ? track[0][1] : track[idx][1];
+        })(),
+      }),
+      data.strokes
+    );
+
+    for (const side of ['near', 'far']) {
+      const orig = data.arms[side];
+      const completed = applyStrokeModel(structuredClone(orig), structuredClone(contacts[side]), deployed, side);
+      for (let i = 0; i < orig.length; i++) {
+        for (const k of JOINT_KEYS) {
+          if (orig[i][k][2] >= 0.8) {
+            assert.deepEqual(completed[i][k], orig[i][k]);
+          }
+        }
+      }
+    }
+
+    // Check 9-frame (360ms) contiguous wrist gaps across groundstroke contact windows.
+    let baseSum = 0;
+    let modelSum = 0;
+    let count = 0;
+    for (const side of ['near', 'far']) {
+      const orig = data.arms[side];
+      const sideContacts = contacts[side];
+      for (const c of sideContacts) {
+        if (c.kind !== 'ground') continue;
+        let mid = 0;
+        let best = Infinity;
+        for (let i = 0; i < orig.length; i++) {
+          const d = Math.abs(orig[i].t - c.t);
+          if (d < best) { best = d; mid = i; }
+        }
+        const lo = Math.max(0, mid - 4);
+        const hi = Math.min(orig.length - 1, mid + 4);
+        const masked = orig.map((p, i) =>
+          i >= lo && i <= hi
+            ? { t: p.t, rw: [0, 0, 0], lw: [0, 0, 0], re: [...p.re], le: [...p.le], rs: [...p.rs], ls: [...p.ls] }
+            : { t: p.t, rw: [...p.rw], lw: [...p.lw], re: [...p.re], le: [...p.le], rs: [...p.rs], ls: [...p.ls] }
+        );
+        const baseTrack = prepareArmTrack(structuredClone(masked), structuredClone(sideContacts));
+        const completed = applyStrokeModel(structuredClone(masked), structuredClone(sideContacts), deployed, side);
+        const modelTrack = prepareArmTrack(completed, structuredClone(sideContacts));
+        for (let i = lo; i <= hi; i++) {
+          for (const w of ['rw', 'lw']) {
+            const gt = orig[i][w];
+            if (gt[2] < 0.55) continue;
+            const bp = baseTrack(orig[i].t)[w];
+            const mp = modelTrack(orig[i].t)[w];
+            baseSum += Math.hypot(bp[0] - gt[0], bp[1] - gt[1]) * 100;
+            modelSum += Math.hypot(mp[0] - gt[0], mp[1] - gt[1]) * 100;
+            count++;
+          }
+        }
+      }
+    }
+    const baseMae = baseSum / count;
+    const modelMae = modelSum / count;
+    assert.ok(count > 350);
+    assert.ok(
+      modelMae < baseMae * 0.65,
+      `expected 9-frame contact gap MAE (${modelMae.toFixed(2)}cm) < 65% of baseline (${baseMae.toFixed(2)}cm)`
+    );
   });
 });

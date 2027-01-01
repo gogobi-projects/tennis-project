@@ -635,6 +635,123 @@ function completeWindow(slice, contact, model) {
   return { pos: posOut, conf: confOut, anom: outlierScore };
 }
 
+function interpIndexedJoint(indexed, targetT, jname, minConf) {
+  const m = indexed.length;
+  if (m === 0) return null;
+  let lo = 0;
+  let hi = m - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (indexed[mid].sample.t < targetT) lo = mid + 1;
+    else hi = mid;
+  }
+  const idx = lo;
+  if (Math.abs(indexed[idx].sample.t - targetT) <= 0.015) {
+    const v = indexed[idx].sample[jname];
+    return v[2] >= minConf ? v : null;
+  }
+  if (idx === 0) return null;
+  const a = indexed[idx - 1].sample;
+  const b = indexed[idx].sample;
+  if (b.t - a.t > 0.09) return null;
+  const va = a[jname];
+  const vb = b[jname];
+  if (va[2] < minConf || vb[2] < minConf) return null;
+  const u = (targetT - a.t) / (b.t - a.t);
+  return [lerp(va[0], vb[0], u), lerp(va[1], vb[1], u), Math.min(va[2], vb[2])];
+}
+
+function shoulderMidAt(indexed, targetT, minConf = 0.35) {
+  const rs = interpIndexedJoint(indexed, targetT, 'rs', minConf);
+  const ls = interpIndexedJoint(indexed, targetT, 'ls', minConf);
+  if (rs && ls) return [0.5 * (rs[0] + ls[0]), 0.5 * (rs[1] + ls[1])];
+  if (rs) return [rs[0] - 0.12, rs[1]];
+  if (ls) return [ls[0] + 0.12, ls[1]];
+  return null;
+}
+
+function scorePeerStroke(indexed, contact, peer, gapLoT, gapHiT) {
+  let sqSum = 0;
+  let wSum = 0;
+  for (let dt = -0.44; dt <= 0.441; dt += 0.04) {
+    const tC = contact.t + dt;
+    const tP = peer.t + dt;
+    const shC = shoulderMidAt(indexed, tC);
+    const shP = shoulderMidAt(indexed, tP);
+    if (!shC || !shP) continue;
+    const inGap = tC >= gapLoT && tC <= gapHiT;
+    const joints = inGap ? ['re', 'le'] : ['rw', 'lw', 're', 'le'];
+    for (let j = 0; j < joints.length; j++) {
+      const jn = joints[j];
+      const vC = interpIndexedJoint(indexed, tC, jn, 0.5);
+      const vP = interpIndexedJoint(indexed, tP, jn, 0.5);
+      if (!vC || !vP) continue;
+      const dr = vC[0] - shC[0] - (vP[0] - shP[0]);
+      const dh = vC[1] - shC[1] - (vP[1] - shP[1]);
+      sqSum += dr * dr + dh * dh;
+      wSum += 1;
+    }
+  }
+  if (wSum < 4) return 0;
+  return Math.exp(-(sqSum / wSum) / 0.03);
+}
+
+function findAnchorPair(indexed, k, baseT, maxLeftS, maxRightS, isAnchor) {
+  let li = -1;
+  for (let i = k - 1; i >= 0 && baseT - indexed[i].sample.t <= maxLeftS; i--) {
+    if (isAnchor(i)) { li = i; break; }
+  }
+  let ri = -1;
+  for (let i = k + 1; i < indexed.length && indexed[i].sample.t - baseT <= maxRightS; i++) {
+    if (isAnchor(i)) { ri = i; break; }
+  }
+  return [li, ri];
+}
+
+function computePeerCurvature(scoredPeers, dtL, dtK, dtR, u, relAt) {
+  let pLr = 0, pLh = 0, pLw = 0;
+  let pKr = 0, pKh = 0, pKw = 0;
+  let pRr = 0, pRh = 0, pRw = 0;
+  for (let sp = 0; sp < scoredPeers.length; sp++) {
+    const [peer, pw] = scoredPeers[sp];
+    const vL = relAt(peer.t + dtL);
+    if (vL) { pLr += pw * vL[0]; pLh += pw * vL[1]; pLw += pw; }
+    const vK = relAt(peer.t + dtK);
+    if (vK) { pKr += pw * vK[0]; pKh += pw * vK[1]; pKw += pw; }
+    const vR = relAt(peer.t + dtR);
+    if (vR) { pRr += pw * vR[0]; pRh += pw * vR[1]; pRw += pw; }
+  }
+  const minPw = Math.min(pLw, pKw, pRw);
+  if (minPw <= 0.1) return null;
+  const qualScale = minPw / (minPw + 0.25);
+  return [
+    qualScale * (pKr / pKw - lerp(pLr / pLw, pRr / pRw, u)),
+    qualScale * (pKh / pKw - lerp(pLh / pLw, pRh / pRw, u)),
+  ];
+}
+
+function blendWindowSample(rawTriple, slot, accR, accH, accConf, accAnom, accW, hp, cleanHigh) {
+  const [rr, rh, rc] = rawTriple;
+  const wSum = accW[slot];
+  if (wSum <= 0 || rc >= hp.protectConfHigh) return [rr, rh, rc, 0];
+  const normW = Math.min(1, wSum);
+  const predR = accR[slot] / wSum;
+  const predH = accH[slot] / wSum;
+  const predC = accConf[slot] / wSum;
+  const anom = accAnom[slot] / wSum;
+  if (rc <= hp.minObsConf) {
+    return [predR, predH, clamp(Math.max(rc, predC * normW), 0, 1), anom];
+  }
+  const protect = smoothstep(hp.protectConfLow, cleanHigh, rc) * (1 - anom);
+  const effW = normW * (1 - protect);
+  return [
+    lerp(rr, predR, effW),
+    lerp(rh, predH, effW),
+    clamp(lerp(rc, Math.max(rc, predC), effW), 0, 1),
+    anom,
+  ];
+}
+
 /**
  * Apply a learned stroke motion completion model to one player side's arm samples
  * using contacts from contactsFor(). Returns a new array suitable for prepareArmTrack().
@@ -711,34 +828,228 @@ export function applyStrokeModel(samples, contacts, model, side) {
     }
   }
 
+  const findNearestEnabledContact = (t) => {
+    let best = null;
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let ci = 0; ci < normContacts.length; ci++) {
+      const nc = normContacts[ci];
+      if (model.enabledKinds && !model.enabledKinds.includes(nc.kind)) continue;
+      const d = Math.abs(t - nc.t);
+      if (d < bestDist) {
+        bestDist = d;
+        best = nc;
+        bestIdx = ci;
+      }
+    }
+    return best ? { contact: best, idx: bestIdx } : null;
+  };
+
+  const peerScoreCache = new Map();
+  const getScoredPeers = (nearestC, nearestCi, loT, hiT) => {
+    const cacheKey = `${nearestCi}|${loT.toFixed(3)}|${hiT.toFixed(3)}`;
+    let scoredPeers = peerScoreCache.get(cacheKey);
+    if (!scoredPeers) {
+      scoredPeers = [];
+      for (let ci = 0; ci < normContacts.length; ci++) {
+        const peer = normContacts[ci];
+        if (
+          peer === nearestC ||
+          peer.kind !== nearestC.kind ||
+          peer.hand !== nearestC.hand ||
+          peer.twoHanded !== nearestC.twoHanded ||
+          Math.abs(peer.t - nearestC.t) < 0.8
+        ) continue;
+        const pw = scorePeerStroke(indexed, nearestC, peer, loT, hiT);
+        if (pw >= 1e-3) scoredPeers.push([peer, pw]);
+      }
+      peerScoreCache.set(cacheKey, scoredPeers);
+    }
+    return scoredPeers;
+  };
+
+  // Compute completed elbow positions first (and bridge missing elbows via shoulder-relative + peer kinematics).
+  const completedEl = [new Array(m), new Array(m)];
+  for (let el = 0; el < 2; el++) {
+    const j = el + 2;
+    const jname = JOINT_NAMES[j];
+    for (let k = 0; k < m; k++) {
+      completedEl[el][k] = blendWindowSample(
+        indexed[k].sample[jname],
+        k * N_JOINTS + j,
+        accR,
+        accH,
+        accConf,
+        accAnom,
+        accW,
+        hp,
+        cleanHigh
+      );
+    }
+
+    // Bridge hidden/outlier elbows using shoulder-relative anchors on both sides + peer elbow curvature.
+    const isElAnchor = (idx) => {
+      const s = indexed[idx].sample;
+      const eAnom = accW[idx * N_JOINTS + j] > 0 ? accAnom[idx * N_JOINTS + j] / accW[idx * N_JOINTS + j] : 0;
+      return s[jname][2] >= 0.45 && eAnom < 0.5 && shoulderMidAt(indexed, s.t, 0.35) !== null;
+    };
+    const relElAt = (t) => {
+      const e = interpIndexedJoint(indexed, t, jname, 0.5);
+      const sh = shoulderMidAt(indexed, t, 0.35);
+      return e && sh ? [e[0] - sh[0], e[1] - sh[1]] : null;
+    };
+    for (let k = 0; k < m; k++) {
+      const slot = k * N_JOINTS + j;
+      const wSum = accW[slot];
+      if (wSum <= 0) continue;
+      const base = indexed[k].sample;
+      const rc = base[jname][2];
+      const anom = accAnom[slot] / wSum;
+      if (rc > hp.minObsConf && anom < 0.5) continue;
+      const shK = shoulderMidAt(indexed, base.t, 0.35);
+      if (!shK) continue;
+
+      const [li, ri] = findAnchorPair(indexed, k, base.t, 0.85, 0.85, isElAnchor);
+      if (li < 0 || ri < 0) continue;
+
+      const sL = indexed[li].sample;
+      const sR = indexed[ri].sample;
+      const gapS = sR.t - sL.t;
+      if (gapS <= 1e-6 || gapS > 1.0) continue;
+      const shL = shoulderMidAt(indexed, sL.t, 0.35);
+      const shR = shoulderMidAt(indexed, sR.t, 0.35);
+      const u = (base.t - sL.t) / gapS;
+
+      let predElR = shK[0] + lerp(sL[jname][0] - shL[0], sR[jname][0] - shR[0], u);
+      let predElH = shK[1] + lerp(sL[jname][1] - shL[1], sR[jname][1] - shR[1], u);
+
+      const nearest = findNearestEnabledContact(base.t);
+      if (nearest) {
+        const scoredPeers = getScoredPeers(nearest.contact, nearest.idx, sL.t + 0.01, sR.t - 0.01);
+        const curv = computePeerCurvature(
+          scoredPeers,
+          sL.t - nearest.contact.t,
+          base.t - nearest.contact.t,
+          sR.t - nearest.contact.t,
+          u,
+          relElAt
+        );
+        if (curv) {
+          predElR += curv[0];
+          predElH += curv[1];
+        }
+      }
+
+      const bridgeW = 1 - smoothstep(0.35, 0.95, gapS);
+      const minDt = Math.min(base.t - sL.t, sR.t - base.t);
+      const bridgeC = clamp(0.75 * Math.exp(-minDt / 1.4), 0.45, 0.75);
+      const cur = completedEl[el][k];
+      const nextR = lerp(cur[0], predElR, bridgeW);
+      const nextH = lerp(cur[1], predElH, bridgeW);
+      const nextC = lerp(cur[2], Math.max(cur[2], bridgeC), bridgeW);
+      completedEl[el][k] = [nextR, nextH, nextC, cur[3]];
+      accR[slot] = wSum * nextR;
+      accH[slot] = wSum * nextH;
+      accConf[slot] = wSum * nextC;
+    }
+  }
+
+  // Rally-wide forearm bridge for gaps within enabled contact windows (searches across slice boundaries).
+  for (let wr = 0; wr < 2; wr++) {
+    const wName = JOINT_NAMES[wr];
+    const eName = JOINT_NAMES[wr + 2];
+    const elArr = completedEl[wr];
+    const isAnchor = (idx, minWConf) => {
+      const s = indexed[idx].sample;
+      const wAnom = accW[idx * N_JOINTS + wr] > 0 ? accAnom[idx * N_JOINTS + wr] / accW[idx * N_JOINTS + wr] : 0;
+      const e = elArr[idx];
+      return (
+        s[wName][2] >= minWConf &&
+        wAnom < 0.5 &&
+        e[2] >= 0.35 &&
+        e[3] < 0.5 &&
+        Math.hypot(s[wName][0] - e[0], s[wName][1] - e[1]) <= 0.5
+      );
+    };
+    const relForearmAt = (t) => {
+      const w = interpIndexedJoint(indexed, t, wName, 0.55);
+      const e = interpIndexedJoint(indexed, t, eName, 0.45);
+      return w && e ? [w[0] - e[0], w[1] - e[1]] : null;
+    };
+
+    for (let k = 0; k < m; k++) {
+      const slot = k * N_JOINTS + wr;
+      const wSum = accW[slot];
+      if (wSum <= 0) continue;
+      const base = indexed[k].sample;
+      const rc = base[wName][2];
+      const anom = accAnom[slot] / wSum;
+      if (rc > hp.minObsConf && anom < 0.5) continue;
+      const elK = elArr[k];
+      if (elK[2] < 0.25) continue;
+
+      let [li, ri] = findAnchorPair(indexed, k, base.t, 0.9, 0.9, (i) => isAnchor(i, 0.5));
+      if (li < 0) [li] = findAnchorPair(indexed, k, base.t, 0.6, 0, (i) => isAnchor(i, 0.35));
+      if (ri < 0) [, ri] = findAnchorPair(indexed, k, base.t, 0, 0.6, (i) => isAnchor(i, 0.35));
+      if (li < 0 || ri < 0) continue;
+
+      const sL = indexed[li].sample;
+      const sR = indexed[ri].sample;
+      const elL = elArr[li];
+      const elR = elArr[ri];
+      const gapS = sR.t - sL.t;
+      if (gapS <= 1e-6 || gapS > 1.2) continue;
+
+      const u = (base.t - sL.t) / gapS;
+      const fLr = sL[wName][0] - elL[0];
+      const fLh = sL[wName][1] - elL[1];
+      const fRr = sR[wName][0] - elR[0];
+      const fRh = sR[wName][1] - elR[1];
+      let predElR = elK[0] + lerp(fLr, fRr, u);
+      let predElH = elK[1] + lerp(fLh, fRh, u);
+
+      // On longer gaps or strong peer matches, use matched strokes of the same player to restore swing curvature.
+      const gapAlpha = smoothstep(0.18, 0.48, gapS);
+      if (gapAlpha > 0) {
+        const nearest = findNearestEnabledContact(base.t);
+        if (nearest) {
+          const scoredPeers = getScoredPeers(nearest.contact, nearest.idx, sL.t + 0.01, sR.t - 0.01);
+          const curv = computePeerCurvature(
+            scoredPeers,
+            sL.t - nearest.contact.t,
+            base.t - nearest.contact.t,
+            sR.t - nearest.contact.t,
+            u,
+            relForearmAt
+          );
+          if (curv) {
+            predElR += gapAlpha * curv[0];
+            predElH += gapAlpha * curv[1];
+          }
+        }
+      }
+
+      const elQual = smoothstep(0.25, 0.6, elK[2]);
+      const bridgeW = (1 - smoothstep(0.45, 1.2, gapS)) * elQual;
+      const minDt = Math.min(base.t - sL.t, sR.t - base.t);
+      const bridgeC = clamp(0.79 * Math.exp(-minDt / 1.6), 0.55, 0.79);
+
+      const curR = accR[slot] / wSum;
+      const curH = accH[slot] / wSum;
+      const curC = accConf[slot] / wSum;
+      accR[slot] = wSum * lerp(curR, predElR, bridgeW);
+      accH[slot] = wSum * lerp(curH, predElH, bridgeW);
+      accConf[slot] = wSum * lerp(curC, Math.max(curC, bridgeC), bridgeW);
+    }
+  }
+
   for (let k = 0; k < m; k++) {
     const base = indexed[k].sample;
     const outSample = { t: base.t };
     for (let j = 0; j < N_JOINTS; j++) {
       const jname = JOINT_NAMES[j];
-      const [rr, rh, rc] = base[jname];
-      const slot = k * N_JOINTS + j;
-      const wSum = accW[slot];
-      if (wSum <= 0 || rc >= hp.protectConfHigh) {
-        outSample[jname] = [rr, rh, rc];
-      } else {
-        const normW = Math.min(1, wSum);
-        const predR = accR[slot] / wSum;
-        const predH = accH[slot] / wSum;
-        const predC = accConf[slot] / wSum;
-        const anom = accAnom[slot] / wSum;
-        if (rc <= hp.minObsConf) {
-          outSample[jname] = [predR, predH, clamp(Math.max(rc, predC * normW), 0, 1)];
-        } else {
-          const protect = smoothstep(hp.protectConfLow, cleanHigh, rc) * (1 - anom);
-          const effW = normW * (1 - protect);
-          outSample[jname] = [
-            lerp(rr, predR, effW),
-            lerp(rh, predH, effW),
-            clamp(lerp(rc, Math.max(rc, predC), effW), 0, 1),
-          ];
-        }
-      }
+      const blended = blendWindowSample(base[jname], k * N_JOINTS + j, accR, accH, accConf, accAnom, accW, hp, cleanHigh);
+      outSample[jname] = [blended[0], blended[1], blended[2]];
     }
     cloned[indexed[k].origIdx] = outSample;
   }
