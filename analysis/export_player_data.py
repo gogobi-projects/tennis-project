@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 from scipy.signal import savgol_filter
 
-VIDEO_PATH = os.environ["TENNIS_CLIP"]
+
 OUT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(OUT_DIR)
 
@@ -73,6 +73,7 @@ def fill_and_smooth(valid_fs, vals, all_fs, win_len, poly=2, max_gap=15):
 
 
 def main():
+    VIDEO_PATH = os.environ["TENNIS_CLIP"]
     with open(os.path.join(OUT_DIR, "raw_tracks.json")) as fp:
         raw = json.load(fp)
     with open(os.path.join(OUT_DIR, "court_corners.json")) as fp:

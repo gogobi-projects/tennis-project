@@ -69,6 +69,7 @@ def main():
     if args.from_stage == 'court':
         for script in ['track_court','test_bg_and_cam','track_players','export_player_data']:
             run(sys.executable, f'analysis/{script}.py')
+        run(sys.executable,'analysis/head_fit.py','--output','player-data.json')
     if args.from_stage in ['court','ball']:
         run(sys.executable,'analysis/refit.py')
         run(sys.executable,'analysis/flight.py')
