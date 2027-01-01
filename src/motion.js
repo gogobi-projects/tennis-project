@@ -1,3 +1,4 @@
+import {computeGazePose} from './gaze.js'
 import {prepareShaft} from './shaft.js'
 import {sample,contactsFor} from './model.js'
 
@@ -71,10 +72,25 @@ export function prepareMotion(data,side,prepareArmTrack) {
   }
   const frame=t=>({t,near:body.near(t),far:body.far(t),head:headAt(side,t),
     ball:ballAt(t)})
-  return t=>{
+  const baseFrame=t=>{
     const lookAround=Array.from({length:21},(_,i)=>frame(t+(i-10)/50))
     return {...lookAround[10],lookAround,side,contacts,hits:data.hits,
       arms:{near:arms.near(t),far:arms.far(t)},
       headOffsets:{near:headAt('near',t),far:headAt('far',t)}}
+  }
+  const track=data.pairedCamera?.[side]
+  if (!track?.length) return baseFrame
+  const start=track[0][0], end=track.at(-1)[0]
+  const [pitch0,yaw0]=computeGazePose(baseFrame(start)).rotation
+  return t=>{
+    const state=baseFrame(t)
+    if (t<=start || t>=end) return state
+    const [right,up]=sample(track,t)
+    const [pitch,yaw]=computeGazePose(state).rotation
+    // Predictions are relative to the initial camera, not additive to ball gaze.
+    const weight=Math.min(1,(t-start)/.2,(end-t)/.2)
+    const limit=x=>Math.max(-.35,Math.min(.35,x))*weight
+    state.head={...state.head,yaw:limit(yaw0-right-yaw),pitch:limit(pitch0+up-pitch)}
+    return state
   }
 }

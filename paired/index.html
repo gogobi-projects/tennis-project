@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Baseline · Paired Tennis Sync Studio</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <strong>◒ &nbsp; BASELINE</strong>
+      <span class="badge">PAIRED SYNC STUDIO</span>
+      <span class="badge badge-local">LOCAL ONLY · NO UPLOADS</span>
+    </div>
+
+    <div class="meta-bar" aria-label="Session metadata">
+      <label class="field">
+        <span>Session</span>
+        <input id="session-input" type="text" placeholder="rally-01" value="session-01" autocomplete="off">
+      </label>
+
+      <div class="field">
+        <span>Side</span>
+        <div id="side-group" class="seg" role="group" aria-label="Court side">
+          <button type="button" class="on" data-side="near">near</button>
+          <button type="button" data-side="far">far</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <span>Source</span>
+        <div id="source-group" class="seg" role="group" aria-label="Video source">
+          <button type="button" class="on" data-source="real">real</button>
+          <button type="button" data-source="synthetic">synthetic</button>
+        </div>
+      </div>
+
+      <label class="field field-num">
+        <span>HFOV (°)</span>
+        <input id="hfov-input" type="number" value="90" min="1" max="179" step="0.5">
+      </label>
+    </div>
+
+    <button id="download-top" class="btn btn-primary" type="button">Download JSON</button>
+  </header>
+
+  <main class="studio">
+    <div id="status-banner" class="banner" role="status" aria-live="polite" hidden></div>
+
+    <section class="decks" aria-label="Video comparison decks">
+      <article class="deck" data-deck="broadcast">
+        <div class="deck-head">
+          <div class="deck-title">
+            <span class="deck-tag">BROADCAST · REF</span>
+            <strong id="broadcast-name" class="file-name">No video loaded</strong>
+            <small id="broadcast-meta" class="file-meta">Drop clip or import local file</small>
+          </div>
+          <div class="deck-actions">
+            <label class="fps-wrap">
+              <span>FPS</span>
+              <select id="broadcast-fps" aria-label="Broadcast frame rate">
+                <option value="24">24</option>
+                <option value="25">25</option>
+                <option value="29.97">29.97</option>
+                <option value="30" selected>30</option>
+                <option value="50">50</option>
+                <option value="59.94">59.94</option>
+                <option value="60">60</option>
+              </select>
+            </label>
+            <button id="broadcast-mute" type="button" title="Toggle broadcast audio">Muted</button>
+            <label class="btn btn-sm">
+              Import
+              <input id="broadcast-file" type="file" accept="video/*" hidden>
+            </label>
+          </div>
+        </div>
+
+        <div id="broadcast-drop" class="stage" tabindex="0">
+          <video id="broadcast-video" muted playsinline preload="auto"></video>
+          <div id="broadcast-empty" class="empty-stage">
+            <p>Drop broadcast <code>.mp4</code> / <code>.mov</code> here</p>
+            <small>Stays strictly in browser memory · zero uploads</small>
+          </div>
+          <div id="broadcast-hud" class="hud">B 0.000s · F0</div>
+        </div>
+
+        <div class="deck-controls">
+          <button id="broadcast-play" type="button" disabled>Play</button>
+          <div class="step-group">
+            <button id="broadcast-step-m5" type="button" disabled title="Step -5 frames">−5f</button>
+            <button id="broadcast-step-m1" type="button" disabled title="Step -1 frame">−1f</button>
+            <button id="broadcast-step-p1" type="button" disabled title="Step +1 frame">+1f</button>
+            <button id="broadcast-step-p5" type="button" disabled title="Step +5 frames">+5f</button>
+          </div>
+          <input id="broadcast-scrub" type="range" min="0" max="0" value="0" step="0.001" disabled aria-label="Broadcast timeline">
+          <output id="broadcast-time" class="mono-time">0.000s</output>
+        </div>
+      </article>
+
+      <article class="deck" data-deck="pov">
+        <div class="deck-head">
+          <div class="deck-title">
+            <span class="deck-tag deck-tag-pov">POV · FOLLOWER</span>
+            <strong id="pov-name" class="file-name">No video loaded</strong>
+            <small id="pov-meta" class="file-meta">Drop clip or import local file</small>
+          </div>
+          <div class="deck-actions">
+            <label class="fps-wrap">
+              <span>FPS</span>
+              <select id="pov-fps" aria-label="POV frame rate">
+                <option value="24">24</option>
+                <option value="25">25</option>
+                <option value="29.97">29.97</option>
+                <option value="30" selected>30</option>
+                <option value="50">50</option>
+                <option value="59.94">59.94</option>
+                <option value="60">60</option>
+              </select>
+            </label>
+            <button id="pov-mute" type="button" title="Toggle POV audio">Muted</button>
+            <label class="btn btn-sm">
+              Import
+              <input id="pov-file" type="file" accept="video/*" hidden>
+            </label>
+          </div>
+        </div>
+
+        <div id="pov-drop" class="stage" tabindex="0">
+          <video id="pov-video" muted playsinline preload="auto"></video>
+          <div id="pov-empty" class="empty-stage">
+            <p>Drop POV <code>.mp4</code> / <code>.mov</code> here</p>
+            <small>Stays strictly in browser memory · zero uploads</small>
+          </div>
+          <div id="pov-hud" class="hud hud-pov">P 0.000s · F0</div>
+        </div>
+
+        <div class="deck-controls">
+          <button id="pov-play" type="button" disabled>Play</button>
+          <div class="step-group">
+            <button id="pov-step-m5" type="button" disabled title="Step -5 frames">−5f</button>
+            <button id="pov-step-m1" type="button" disabled title="Step -1 frame (Shortcut: [)">−1f</button>
+            <button id="pov-step-p1" type="button" disabled title="Step +1 frame (Shortcut: ])">+1f</button>
+            <button id="pov-step-p5" type="button" disabled title="Step +5 frames">+5f</button>
+          </div>
+          <input id="pov-scrub" type="range" min="0" max="0" value="0" step="0.001" disabled aria-label="POV timeline">
+          <output id="pov-time" class="mono-time">0.000s</output>
+        </div>
+      </article>
+    </section>
+
+    <section class="transport-panel" aria-label="Linked transport and annotation controls">
+      <div class="transport-row">
+        <div class="transport-left">
+          <button id="link-toggle" type="button" class="on" aria-pressed="true">Linked: ON</button>
+          <button id="master-play" type="button" disabled>Play Linked</button>
+          <div class="step-group">
+            <button id="master-step-m5" type="button" disabled>−5f</button>
+            <button id="master-step-m1" type="button" disabled>−1f</button>
+            <button id="master-step-p1" type="button" disabled>+1f</button>
+            <button id="master-step-p5" type="button" disabled>+5f</button>
+          </div>
+          <label class="fps-wrap">
+            <span>Speed</span>
+            <select id="master-rate" aria-label="Playback speed">
+              <option value="0.25">0.25×</option>
+              <option value="0.5">0.5×</option>
+              <option value="1" selected>1×</option>
+              <option value="1.5">1.5×</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="transport-right">
+          <button id="mark-anchor" class="btn btn-primary" type="button" disabled>+ Mark Anchor (M)</button>
+          <div class="stroke-action">
+            <select id="stroke-kind" aria-label="Stroke type">
+              <option value="ground">ground</option>
+              <option value="slice">slice</option>
+              <option value="volley">volley</option>
+              <option value="lob">lob</option>
+              <option value="overhead">overhead</option>
+              <option value="drop">drop</option>
+              <option value="serve">serve</option>
+            </select>
+            <button id="mark-stroke" class="btn btn-accent" type="button" disabled>+ Mark Stroke (S)</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="timeline-wrap">
+        <div class="scrub-track">
+          <div id="master-markers" class="timeline-markers" aria-hidden="true"></div>
+          <input id="master-scrub" type="range" min="0" max="0" value="0" step="0.001" disabled aria-label="Linked broadcast timeline">
+        </div>
+        <output id="master-time" class="mono-time">B 0.000s → P —</output>
+      </div>
+
+      <div class="shortcuts-hint">
+        <span><kbd>Space</kbd> Play/Pause</span>
+        <span><kbd>←</kbd>/<kbd>→</kbd> ±1f (<kbd>Shift</kbd> ±5f)</span>
+        <span><kbd>[</kbd>/<kbd>]</kbd> Nudge POV ±1f</span>
+        <span><kbd>M</kbd> Mark anchor</span>
+        <span><kbd>S</kbd> Mark stroke</span>
+      </div>
+    </section>
+
+    <section class="workbench">
+      <article class="card">
+        <div class="card-head">
+          <h2>Matched Anchors</h2>
+          <span id="anchors-count" class="pill">0 anchors · need ≥ 2</span>
+        </div>
+        <p class="card-sub">Step each video to the exact same ball contact or bounce and mark matched moments. Anchors must strictly increase in both timelines.</p>
+        <div id="anchors-list" class="list-box">
+          <div class="empty-list">No anchors marked yet.</div>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <h2>Sync Quality &amp; Drift</h2>
+          <span id="diag-badge" class="pill pill-warn">INCOMPLETE</span>
+        </div>
+        <div id="diag-metrics" class="metrics-grid">
+          <div class="metric"><small>Anchors</small><strong>0 / 2+</strong></div>
+          <div class="metric"><small>Mean Rate</small><strong>—</strong></div>
+          <div class="metric"><small>Linear Residual</small><strong>—</strong></div>
+          <div class="metric"><small>Coverage</small><strong>—</strong></div>
+        </div>
+        <ul id="diag-warnings" class="warnings-list"></ul>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <h2>Stroke Labels</h2>
+          <span id="strokes-count" class="pill">0 strokes</span>
+        </div>
+        <div id="stroke-pills" class="pill-bar" aria-label="Quick stroke kind selector">
+          <button type="button" class="on" data-kind="ground">ground</button>
+          <button type="button" data-kind="slice">slice</button>
+          <button type="button" data-kind="volley">volley</button>
+          <button type="button" data-kind="lob">lob</button>
+          <button type="button" data-kind="overhead">overhead</button>
+          <button type="button" data-kind="drop">drop</button>
+          <button type="button" data-kind="serve">serve</button>
+        </div>
+        <div id="strokes-list" class="list-box">
+          <div class="empty-list">No strokes labeled yet.</div>
+        </div>
+      </article>
+    </section>
+
+    <section class="card manifest-card">
+      <div class="card-head">
+        <div>
+          <h2>Manifest JSON</h2>
+          <small id="manifest-status" class="file-meta">Add at least 2 increasing anchors and load both videos to export.</small>
+        </div>
+        <div class="deck-actions">
+          <button id="copy-json" type="button">Copy JSON</button>
+          <button id="download-json" class="btn btn-primary" type="button">Download JSON</button>
+        </div>
+      </div>
+      <pre id="manifest-preview" class="json-preview"></pre>
+    </section>
+  </main>
+
+  <script type="module" src="./ui.js"></script>
+</body>
+</html>

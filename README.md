@@ -4,6 +4,10 @@
 
 Created in [T3 Code](https://t3.codes).
 
+## Paired camera training
+
+Open [/paired/](paired/README.md) on the local Vite server to sync a broadcast and head camera. See the [recording and training guide](paired/README.md).
+
 ## Baseline replay prototype
 
 Run `npm ci` and `npm run dev`. Open the local URL and select Near or Far. The sample uses synthetic data. For a fixed-camera clip, mark the far left, far right, near right and near left doubles corners. Mark feet at multiple timestamps. Click the selected player's head at eye level to start local tracking. Correct drift by clicking again. Mark ball ground projections and supply contact heights. The spin slider changes the modeled acceleration.

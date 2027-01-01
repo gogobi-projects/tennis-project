@@ -8,3 +8,5 @@ analysis/*.jpg
 analysis/*.json
 analysis/*.pt
 __pycache__/
+
+/paired-data/

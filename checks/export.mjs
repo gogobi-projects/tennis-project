@@ -78,6 +78,7 @@ function normalizeCombinedData(raw) {
   return {
     strokes: asTrack(raw.strokes),
     racket: raw.racket,
+    pairedCamera: raw.pairedCamera,
     arms: {near: asTrack(raw.arms?.near), far: asTrack(raw.arms?.far)},
     near: asTrack(raw.near),
     far: asTrack(raw.far),
