@@ -33,7 +33,7 @@ The 35 contacts use hand, grip and stroke annotations from checks/stroke-types.j
 
 The 50 fps renderer evaluates the 3D scene twice per broadcast frame. The original panel repeats each 25 fps source frame. The camera follows a filtered eye path with a 0.2-second look-ahead. Run `node checks/visibility.mjs` to compare camera rotation and framing with stabilization disabled and enabled.
 
-`analysis/flight.py` fits drag and spin-related acceleration after the initial reconstruction. It scores alternate flight paths against the same source detections and preserves contact times. Where the alternate fails the fit checks, the earlier trajectory is retained with local velocity blending around artificial intermediate points. This is an in-sample fit, not a ground-truth measurement of spin or trajectory.
+`analysis/flight.py` fits drag and spin-related acceleration after the initial reconstruction. It scores alternate flight paths against the same source detections and preserves contact times. Where the alternate fails the fit checks, the earlier trajectory is retained with local velocity blending around artificial intermediate points. A final lateral adjustment is limited to 8 cm and vanishes at both contacts. Alternating sets of detections must each improve the fit of the other set. Run `python analysis/test_flight.py` for synthetic recovery and outlier checks. This is an in-sample fit, not a ground-truth measurement of spin or trajectory.
 
 ### Learned stroke completion
 

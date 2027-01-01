@@ -30,12 +30,42 @@ for i, st in enumerate(STROKE_TYPES):
     HIT_ANCHORS.append((t, side, kind))
 
 
+def refine_lateral(path, obs, cams):
+    """Fit one lateral offset per flight, with zero offset at either strike."""
+    if len(obs) < 12 or len(path) < 3:
+        return path
+    times = np.array([p[0] for p in path])
+    u = (times-times[0])/(times[-1]-times[0])
+    shape = 4*u*(1-u)
+    residual, slope = [], []
+    for f,t,q in obs:
+        xyz = refit.sample_model_js(path,t)[0]
+        px = refit.project_px(cams[f],xyz)
+        residual.append(q-px)
+        shifted = refit.project_px(cams[f],xyz+[.01,0,0])
+        slope.append((shifted-px)*100*np.interp(t,times,shape))
+    residual, slope = np.array(residual), np.array(slope)
+    def fit(rows):
+        r, j = residual[rows], slope[rows]
+        weights = 1/np.maximum(1,np.linalg.norm(r,axis=1,keepdims=True)/2)
+        return np.clip((weights*r*j).sum()/max(1,(weights*j*j).sum()),-.08,.08)
+    # Each interleaved half must predict the other half better.
+    for train,test in [(slice(None,None,2),slice(1,None,2)),(slice(1,None,2),slice(None,None,2))]:
+        if np.linalg.norm(residual[test]-slope[test]*fit(train)) >= np.linalg.norm(residual[test]):
+            return path
+    xs = np.array([p[1] for p in path])+shape*fit(slice(None))
+    if np.abs(np.diff(xs)).sum()-abs(xs[-1]-xs[0]) > .02:
+        return path
+    return [[p[0],float(x),*p[2:]] for p,x in zip(path,xs)]
+
+
 def choose_paths(old, dense, observations, cams):
     """Keep measured contact positions shared between adjoining flights."""
     boundaries = [old[0][0], *[a[0] for a in HIT_ANCHORS], old[-1][0]]
     result = [old[0]]
     accepted = 0
     for start, end in zip(boundaries, boundaries[1:]):
+        first = len(result)-1
         base = [p for p in old if start <= p[0] <= end]
         trial = [p[:] for p in dense if start <= p[0] <= end]
         assert base[0][0] == trial[0][0] == start and base[-1][0] == trial[-1][0] == end
@@ -56,7 +86,12 @@ def choose_paths(old, dense, observations, cams):
         a,b = errors(base),errors(trial)
         xs = [p[1] for p in trial]
         straight = sum(abs(x-y) for x,y in zip(xs,xs[1:]))-abs(xs[-1]-xs[0]) < .02
-        if len(a)>=6 and straight and min(p[3] for p in trial)>=.0329 and np.linalg.norm(b)<np.linalg.norm(a) and max(b)<max(a)+1:
+        # Require support across the flight. A single bright false detection
+        # must not be able to justify replacing an entire trajectory.
+        gain = np.square(a) - np.square(b)
+        if (len(a) >= 6 and straight and min(p[3] for p in trial) >= BALL_R - .0001
+                and gain.sum() > gain.max() and np.percentile(b,95) <= np.percentile(a,95)
+                and max(b) < max(a)+1):
             result.extend(trial[1:])
             accepted += 1
         else:
@@ -79,6 +114,7 @@ def choose_paths(old, dense, observations, cams):
                         q.append(p[k]+left*(tau-t)+(right-left)*radius*u*u-g*(tau-t)**2/2)
                     result.append(q)
             result.append(base[-1])
+        result[first:] = refine_lateral(result[first:], obs, cams)
     print("Improved flights:",accepted,"of",len(boundaries)-1)
     return result
 
