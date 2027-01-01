@@ -1,3 +1,4 @@
+import {prepareShaft} from './shaft.js'
 import {sample,contactsFor} from './model.js'
 
 // A symmetric five-frame filter on player positions avoids delaying the shot.
@@ -46,7 +47,15 @@ export function prepareMotion(data,side,prepareArmTrack) {
     return {dx,dy,yaw:0,pitch:0}
   }
   const contacts=contactsFor(data,data.hits,headAt,data.strokes,(s,t)=>body[s](t))
-  for(const s of ['near','far']) arms[s]=data.arms[s].length?prepareArmTrack(data.arms[s],contacts[s]):()=>null
+  for(const s of ['near','far']) {
+    const joints = data.arms[s].length ? prepareArmTrack(data.arms[s],contacts[s]) : ()=>null
+    const direction = prepareShaft(data.racket?.[s] ?? [])
+    arms[s] = t => {
+      const pose = joints(t)
+      const shaft = direction(t)
+      return pose && shaft ? {...pose,shaft} : pose
+    }
+  }
   // Dense flight samples are sorted once, then evaluated at 21 gaze times per frame.
   const path = data.ball.slice().sort((a,b)=>a[0]-b[0])
   function ballAt(t) {

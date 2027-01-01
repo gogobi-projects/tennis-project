@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { contactsFor, sample } from '../src/model.js'
 const read = path => JSON.parse(readFileSync(path,'utf8').replace(/^\uFEFF/,''))
 const d = process.argv[2] ? read(process.argv[2]) : {
@@ -34,6 +34,7 @@ if (!process.argv[2]) {
   const labels = d.strokes
   if (labels.length !== events.length) throw Error('Incomplete stroke review')
   d.arms = read('arms.json')
+  if (existsSync('racket.json')) d.racket = read('racket.json')
   for (const side of ['near','far']) {
     for (const t of d.hits[side]) {
       const matches = labels.filter(s=>s.side===side && Math.abs(s.t-t)<.08)

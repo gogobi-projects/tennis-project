@@ -77,6 +77,7 @@ function normalizeCombinedData(raw) {
   const hits = raw.hits && typeof raw.hits === 'object' ? raw.hits : {};
   return {
     strokes: asTrack(raw.strokes),
+    racket: raw.racket,
     arms: {near: asTrack(raw.arms?.near), far: asTrack(raw.arms?.far)},
     near: asTrack(raw.near),
     far: asTrack(raw.far),

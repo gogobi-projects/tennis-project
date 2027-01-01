@@ -1,6 +1,6 @@
 import {prepareMotion} from '../src/motion.js'
 import {prepareArmTrack} from '../src/armTrack.js'
-import {readFileSync} from 'node:fs'
+import {existsSync, readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
 
 import {computeSwingState} from '../src/scene.js'
@@ -10,7 +10,9 @@ const read = file => JSON.parse(readFileSync(file,'utf8'))
 const data = {...read('player-data.json'), ...read('flight.json')}
 const arms = process.argv[2] ? read(process.argv[2]) : null
 data.strokes = read('checks/stroke-types.json')
-data.arms = process.argv[3] ? read(process.argv[3]).arms : arms ?? {near:[],far:[]}
+const replay = process.argv[3] ? read(process.argv[3]) : null
+data.racket = replay ? replay.racket : existsSync('racket.json') ? read('racket.json') : undefined
+data.arms = replay ? replay.arms : arms ?? {near:[],far:[]}
 const motion = Object.fromEntries(['near','far'].map(s=>[s,prepareMotion(data,s,prepareArmTrack)]))
 const contacts = motion.near(5).contacts
 for (const side of ['near','far']) {

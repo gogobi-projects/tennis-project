@@ -80,6 +80,22 @@ export function normalizeJoint(rawJoint) {
   return { right, height, confidence: clamp(conf, 0, 1) };
 }
 
+export function normalizeShaft(rawShaft) {
+  if (!rawShaft || typeof rawShaft !== 'object') return null;
+  const rawR = Array.isArray(rawShaft) ? rawShaft[0] : rawShaft.right;
+  const rawU = Array.isArray(rawShaft) ? rawShaft[1] : rawShaft.up;
+  const rawC = Array.isArray(rawShaft) ? rawShaft[2] : rawShaft.confidence;
+  const right = Number(rawR);
+  const up = Number(rawU);
+  const conf = Number(rawC);
+  if (!Number.isFinite(right) || !Number.isFinite(up) || !Number.isFinite(conf) || conf <= 0) {
+    return null;
+  }
+  const len = Math.hypot(right, up);
+  if (len <= 1e-6) return null;
+  return { right: right / len, up: up / len, confidence: clamp(conf, 0, 1) };
+}
+
 export function normalizeArmSample(rawArm, fallbackT = 0) {
   if (!rawArm || typeof rawArm !== 'object') return null;
   return {
@@ -90,6 +106,7 @@ export function normalizeArmSample(rawArm, fallbackT = 0) {
     le: normalizeJoint(rawArm.le),
     rs: normalizeJoint(rawArm.rs),
     ls: normalizeJoint(rawArm.ls),
+    shaft: normalizeShaft(rawArm.shaft),
   };
 }
 
@@ -586,6 +603,78 @@ function applyFirstPersonVisibilityAndClipping(pose, lockW, finalAxisY, leftGrip
   );
 }
 
+function blendPredictedShaftWithCue(
+  predAxisY,
+  shaft,
+  procFacePos,
+  measRW,
+  faceDriveWeight,
+  rightShoulder,
+  leftShoulder,
+  leftOnRacket,
+  leftGripY,
+  firstPerson,
+  lockW
+) {
+  if (!shaft) return predAxisY;
+  const shaftConfW = smoothstep(0.08, 0.85, shaft.confidence);
+  if (shaftConfW <= 0) return predAxisY;
+
+  const rPred = Math.hypot(predAxisY.x, predAxisY.y);
+  const projW = smoothstep(0.14, 0.36, rPred);
+  if (projW <= 0) return predAxisY;
+
+  const dot2D = (predAxisY.x * shaft.right + predAxisY.y * shaft.up) / rPred;
+  const alignGuard = smoothstep(-0.45, 0.0, dot2D);
+  if (alignGuard <= 0) return predAxisY;
+
+  // Lift 2D cue onto the predicted depth component so foreshortening stays consistent.
+  const targetAxisY = new THREE.Vector3(rPred * shaft.right, rPred * shaft.up, predAxisY.z).normalize();
+
+  const gripForAxis = (axisY) => {
+    const face =
+      faceDriveWeight > 0
+        ? procFacePos.clone().lerp(measRW.clone().addScaledVector(axisY, RACKET_SHAFT_LEN), faceDriveWeight)
+        : procFacePos;
+    return { face, grip: face.clone().addScaledVector(axisY, -RACKET_SHAFT_LEN) };
+  };
+
+  const cand = gripForAxis(targetAxisY);
+  const pred = gripForAxis(predAxisY);
+  const candDist = rightShoulder.distanceTo(cand.grip);
+  const predDist = rightShoulder.distanceTo(pred.grip);
+
+  let anatomyGuard = 1;
+  const overExtend =
+    smoothstep(0, 0.06, candDist - predDist) *
+    smoothstep(MAX_ARM_REACH + 0.18, MAX_ARM_REACH + 0.36, candDist);
+  anatomyGuard *= 1 - overExtend;
+
+  const underReach =
+    smoothstep(0, 0.06, predDist - candDist) *
+    (1 - smoothstep(0.08, 0.14, candDist));
+  anatomyGuard *= 1 - underReach;
+
+  const twoHandW = smoothstep(0.35, 0.75, leftOnRacket);
+  if (twoHandW > 0) {
+    const leftOff = leftGripY - RACKET_FACE_OFFSET_Y;
+    const candLDist = leftShoulder.distanceTo(cand.face.clone().addScaledVector(targetAxisY, leftOff));
+    const predLDist = leftShoulder.distanceTo(pred.face.clone().addScaledVector(predAxisY, leftOff));
+    const leftOver =
+      twoHandW *
+      smoothstep(0, 0.06, candLDist - predLDist) *
+      smoothstep(MAX_ARM_REACH + 0.18, MAX_ARM_REACH + 0.36, candLDist);
+    anatomyGuard *= 1 - leftOver;
+  }
+  if (firstPerson && lockW > 0.25) {
+    const eyeDist = Math.hypot(cand.grip.x, cand.grip.y - EYE_HEIGHT, cand.grip.z);
+    anatomyGuard *= lerp(1, smoothstep(0.18, 0.25, eyeDist), smoothstep(0.25, 0.75, lockW));
+  }
+
+  const shaftWeight = 0.85 * shaftConfW * projW * alignGuard * anatomyGuard;
+  return shaftWeight > 0 ? slerpUnitVec(predAxisY, targetAxisY, shaftWeight) : predAxisY;
+}
+
 /**
  * Evaluate full biomechanical stroke pose (racket + shoulders + elbows + wrists) in player-local space.
  * Local +X = player's right (relative to tracked eye x), +Y = height - rootPosY, -Z = forward.
@@ -786,18 +875,6 @@ export function evaluatePlayerArmPose(swing, rootPosY = 0, t = 0, rawArmSample =
     }
   }
 
-  // Parallel-transport procedural face normal onto finalAxisY so face roll never hits a gimbal singularity.
-  const normalHint =
-    procAxisY.dot(finalAxisY) > -0.95
-      ? procNormal.clone().applyQuaternion(_tmpQ1.setFromUnitVectors(procAxisY, finalAxisY))
-      : procNormal;
-  const faceQuat = makeRacketQuat(finalAxisY, normalHint);
-
-  // Compute wrist-driven racket face position, smoothly locking onto exact contact at dt = 0 (C1).
-  const armFacePos = measRW.clone().addScaledVector(finalAxisY, RACKET_SHAFT_LEN);
-  const faceDriveWeight = wRW * 0.9 * (1 - lockW);
-  const facePos = proc.facePos.clone().lerp(armFacePos, faceDriveWeight);
-
   // Determine leftOnRacket continuously using confidence gating in ready/recover.
   let leftOnRacket = proc.leftOnRacket;
   const readyVisibleMix = clamp(proc.readyVisibleMix || 0, 0, 1);
@@ -807,6 +884,33 @@ export function evaluatePlayerArmPose(swing, rootPosY = 0, t = 0, rawArmSample =
     const measuredTwoHand = 1 - smoothstep(0.16, 0.42, wristSep2D);
     leftOnRacket = lerp(leftOnRacket, measuredTwoHand, readyVisibleMix * gripConfW);
   }
+
+  const faceDriveWeight = wRW * 0.9 * (1 - lockW);
+  const shaftCue = normalizeShaft(armSample?.shaft);
+  finalAxisY = blendPredictedShaftWithCue(
+    finalAxisY,
+    shaftCue,
+    proc.facePos,
+    measRW,
+    faceDriveWeight,
+    rightShoulder,
+    leftShoulder,
+    leftOnRacket,
+    proc.leftGripY,
+    firstPerson,
+    lockW
+  );
+
+  // Parallel-transport procedural face normal onto finalAxisY so face roll never hits a gimbal singularity.
+  const normalHint =
+    procAxisY.dot(finalAxisY) > -0.95
+      ? procNormal.clone().applyQuaternion(_tmpQ1.setFromUnitVectors(procAxisY, finalAxisY))
+      : procNormal;
+  const faceQuat = makeRacketQuat(finalAxisY, normalHint);
+
+  // Compute wrist-driven racket face position, smoothly locking onto exact contact at dt = 0 (C1).
+  const armFacePos = measRW.clone().addScaledVector(finalAxisY, RACKET_SHAFT_LEN);
+  const facePos = proc.facePos.clone().lerp(armFacePos, faceDriveWeight);
 
   const leftOffPos = wLW > 0 ? proc.leftOffPos.clone().lerp(measLW, wLW * 0.9) : proc.leftOffPos.clone();
 
