@@ -144,11 +144,15 @@ def _load_sessions(
     return expected_side, sorted(sources), sessions, feature_dim
 
 
+# Limit leverage from near-constant features when the camera or court changes.
+Z_LIMIT = 3.0
+
+
 def _standardize_train(X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     x_mean = np.mean(X, axis=0)
     x_std = np.std(X, axis=0)
     x_scale = np.where(x_std > 1e-12, x_std, 1.0)
-    Z = (X - x_mean) / x_scale
+    Z = np.clip((X - x_mean) / x_scale, -Z_LIMIT, Z_LIMIT)
     return Z, x_mean, x_scale
 
 
@@ -177,7 +181,7 @@ def _fit_ridge(X: np.ndarray, Y: np.ndarray, lam: float) -> dict[str, np.ndarray
 
 
 def _predict_batch(fitted: dict[str, np.ndarray], X: np.ndarray) -> np.ndarray:
-    Z = (X - fitted["x_mean"]) / fitted["x_scale"]
+    Z = np.clip((X - fitted["x_mean"]) / fitted["x_scale"], -Z_LIMIT, Z_LIMIT)
     return Z @ fitted["weights"] + fitted["bias"]
 
 
@@ -186,7 +190,7 @@ def _cv_select_lambda(folds: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.n
     for X_tr, Y_tr, X_va, Y_va in folds:
         Z_tr, x_mean, x_scale = _standardize_train(X_tr)
         y_mean = np.mean(Y_tr, axis=0)
-        Z_va = (X_va - x_mean) / x_scale
+        Z_va = np.clip((X_va - x_mean) / x_scale, -Z_LIMIT, Z_LIMIT)
         prepared.append((Z_tr, Y_tr - y_mean, y_mean, Z_va, Y_va))
 
     best_lam = LAM_GRID[0]
@@ -349,6 +353,7 @@ def train(
         "feature_dim": feature_dim,
         "target_names": ["yaw", "pitch"],
         "alpha": float(final_lam),
+        "z_limit": Z_LIMIT,
         "x_mean": fitted["x_mean"].tolist(),
         "x_scale": fitted["x_scale"].tolist(),
         "weights": fitted["weights"].tolist(),
@@ -393,5 +398,10 @@ def predict(model: dict[str, Any], x: Sequence[float] | np.ndarray) -> list[floa
 
     x_vec = _as_finite_vector(x, "x", expected_len=feature_dim)
     z = (x_vec - x_mean) / x_scale
+    if "z_limit" in model:
+        limit = float(model["z_limit"])
+        if not math.isfinite(limit) or limit <= 0:
+            raise ValueError("Invalid feature limit")
+        z = np.clip(z, -limit, limit)
     y_hat = z @ weights + bias
     return [float(y_hat[0]), float(y_hat[1])]

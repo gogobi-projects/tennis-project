@@ -53,3 +53,9 @@ the rendered result before adopting it. The renderer limits corrections to
 Synthetic training requires --allow-synthetic. Applying synthetic models or
 ones that fail the pooled stationary comparison requires --experimental.
 No paired model is enabled in existing replays by default.
+
+## External data
+
+[Calibrated EgoHumans tennis pairs and evaluation](egohumans.md) ? [EOAD availability and metadata](eoad.md)
+
+[Motion-capture reference extraction and attribution](mocap.md)
