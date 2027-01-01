@@ -59,63 +59,163 @@ def refine_lateral(path, obs, cams):
     return [[p[0],float(x),*p[2:]] for p,x in zip(path,xs)]
 
 
+def _smooth_knots(base):
+    """Blend adjacent ballistic velocities at artificial midair knots, keeping contacts and bounces fixed."""
+    out = [base[0]]
+    for i, p in enumerate(base[1:-1], 1):
+        t = p[0]
+        if p[3] < .04 or any(abs(t-hit[0]) < 1e-6 for hit in HIT_ANCHORS):
+            out.append(p)
+            continue
+        a, c = base[i-1], base[i+1]
+        radius = min(.05, (t-a[0])*.4, (c[0]-t)*.4)
+        for tau in np.linspace(t-radius, t+radius, 21):
+            u = (tau-t+radius)/(2*radius)
+            q = [float(tau)]
+            for k in range(1, 4):
+                g = G if k == 3 else 0
+                left = (p[k]-a[k])/(t-a[0]) - g*(t-a[0])/2
+                right = (c[k]-p[k])/(c[0]-t) + g*(c[0]-t)/2
+                q.append(p[k] + left*(tau-t) + (right-left)*radius*u*u - g*(tau-t)**2/2)
+            out.append(q)
+    out.append(base[-1])
+    return out
+
+
+def _subarc_grid(sub, dt_step=.005):
+    """Sample a sub-arc densely while preserving existing knot timestamps."""
+    ta, tb = sub[0][0], sub[-1][0]
+    n = max(2, int(math.ceil((tb - ta) / dt_step)))
+    pts_t = sorted(p[0] for p in sub)
+    for t in np.linspace(ta, tb, n + 1)[1:-1]:
+        if min(abs(t - pt) for pt in pts_t) >= .0025:
+            pts_t.append(float(t))
+    pts_t.sort()
+    out = [sub[0][:]]
+    for t in pts_t[1:-1]:
+        pos, _ = refit.sample_model_js(sub, t)
+        out.append([t, float(pos[0]), float(pos[2]), float(pos[1])])
+    out.append(sub[-1][:])
+    return out
+
+
+def refine_subarc(sub, obs, cams, modes=('t', 'y', 'x', 'ty', 'tyx'), reg=8.0,
+                  max_dt=.025, max_slope_dt=.14, max_dg=4.5, max_dx=.08, min_n=6, min_span=.50):
+    """Fit bounded temporal, height, and lateral quadratic corrections with fixed sub-arc endpoints."""
+    ta, tb = sub[0][0], sub[-1][0]
+    dt = tb - ta
+    if len(obs) < min_n or dt < .15:
+        return sub
+    us = [(t - ta) / dt for _, t, _ in obs]
+    if sum(u < .5 for u in us) < 2 or sum(u >= .5 for u in us) < 2 or (max(us) - min(us)) < min_span:
+        return sub
+
+    dense = _subarc_grid(sub)
+    times = np.array([p[0] for p in dense])
+    u = (times - ta) / dt
+    shape = 4.0 * u * (1.0 - u)
+    dt_lim = min(max_dt, .25 * max_slope_dt * dt)
+    dy_lim = min(.40, .125 * max_dg * dt * dt)
+    bounds_map = {'t': (-dt_lim, dt_lim), 'y': (-dy_lim, dy_lim), 'x': (-max_dx, max_dx)}
+
+    def try_mode(mode):
+        bnds = [bounds_map[ch] for ch in mode]
+        prior = np.diag([reg / (b[1] ** 2 + 1e-9) for b in bnds])
+
+        def eval_res(th, sub_obs):
+            d = {'t': 0.0, 'y': 0.0, 'x': 0.0}
+            for k, ch in enumerate(mode):
+                d[ch] = float(th[k])
+            res = []
+            for f, t, q in sub_obs:
+                ui = (t - ta) / dt
+                sv = 4.0 * ui * (1.0 - ui)
+                t_eff = float(np.clip(t + d['t'] * sv, ta, tb))
+                pos = refit.sample_model_js(dense, t_eff)[0]
+                pos = np.array([pos[0] + d['x'] * sv, max(BALL_R, pos[1] + d['y'] * sv), pos[2]])
+                res.append(q - refit.project_px(cams[f], pos))
+            return np.array(res)
+
+        def fit_rows(rows):
+            sub_obs = [obs[k] for k in rows]
+            th = np.zeros(len(bnds))
+            for _ in range(3):
+                r0 = eval_res(th, sub_obs)
+                jac = np.zeros((len(sub_obs), 2, len(bnds)))
+                for k in range(len(bnds)):
+                    th2 = th.copy()
+                    th2[k] += 1e-4
+                    jac[:, :, k] = (r0 - eval_res(th2, sub_obs)) / 1e-4
+                w = np.ones(len(sub_obs))
+                for _ in range(3):
+                    jr = jac.reshape(-1, len(bnds))
+                    rr = r0.reshape(-1)
+                    wt = np.repeat(w, 2)
+                    step = np.linalg.solve((jr.T * wt) @ jr + prior, (jr.T * wt) @ (rr + jr @ th)) - th
+                    th_new = np.array([np.clip(th[k] + step[k], bnds[k][0], bnds[k][1]) for k in range(len(bnds))])
+                    err = np.linalg.norm(r0 - np.einsum('nij,j->ni', jac, th_new - th), axis=1)
+                    w = 1.0 / np.maximum(1.0, err / 2.0)
+                th = th_new
+            return th
+
+        idx_all = list(range(len(obs)))
+        cv_sq = 0.0
+        for tr, te in [(idx_all[::2], idx_all[1::2]), (idx_all[1::2], idx_all[::2])]:
+            th = fit_rows(tr)
+            te_obs = [obs[k] for k in te]
+            e_pred = np.sum(eval_res(th, te_obs) ** 2, axis=1)
+            e_base = np.sum(eval_res(np.zeros(len(bnds)), te_obs) ** 2, axis=1)
+            gain = e_base - e_pred
+            # Require support across the held-out half, not a single detection.
+            if gain.sum() <= gain.max():
+                return None
+            cv_sq += float(e_pred.sum())
+        return cv_sq, fit_rows(idx_all)
+
+    best_sq = sum(
+        float(np.sum((q - refit.project_px(cams[f], refit.sample_model_js(dense, t)[0])) ** 2))
+        for f, t, q in obs
+    )
+    best_path = sub
+    for mode in modes:
+        cand = try_mode(mode)
+        if cand is None or cand[0] >= best_sq:
+            continue
+        d = {'t': 0.0, 'y': 0.0, 'x': 0.0}
+        for k, ch in enumerate(mode):
+            d[ch] = float(cand[1][k])
+        new_sub = [dense[0][:]]
+        for sv, t_raw in zip(shape[1:-1], times[1:-1]):
+            t_eff = float(np.clip(t_raw + d['t'] * sv, ta, tb))
+            pos, _ = refit.sample_model_js(dense, t_eff)
+            new_sub.append([float(t_raw), float(pos[0]) + d['x'] * sv, float(pos[2]), max(BALL_R, float(pos[1]) + d['y'] * sv)])
+        new_sub.append(dense[-1][:])
+        xs = [p[1] for p in new_sub]
+        if sum(abs(a - b) for a, b in zip(xs, xs[1:])) - abs(xs[-1] - xs[0]) <= .02:
+            best_sq = cand[0]
+            best_path = new_sub
+    return best_path
+
+
 def choose_paths(old, dense, observations, cams):
-    """Keep measured contact positions shared between adjoining flights."""
-    boundaries = [old[0][0], *[a[0] for a in HIT_ANCHORS], old[-1][0]]
-    result = [old[0]]
-    accepted = 0
-    for start, end in zip(boundaries, boundaries[1:]):
-        first = len(result)-1
-        base = [p for p in old if start <= p[0] <= end]
-        trial = [p[:] for p in dense if start <= p[0] <= end]
-        assert base[0][0] == trial[0][0] == start and base[-1][0] == trial[-1][0] == end
-        # Correct each end independently, decaying to zero at the bounce.
-        pivot = min(trial, key=lambda p:p[3])[0]
-        if pivot in (start,end):
-            pivot = (start+end)/2
-        corrections = [[base[i][k]-trial[i][k] for k in range(1,4)] for i in (0,-1)]
-        for point in trial:
-            t = point[0]
-            u = (pivot-t)/(pivot-start) if t < pivot else (t-pivot)/(end-pivot)
-            for k,delta in enumerate(corrections[int(t>=pivot)],1):
-                point[k] += u*u*delta
-        trial[0],trial[-1] = base[0],base[-1]
-        obs = [(f,t,q) for f,t,q in observations if start<t<end]
-        def errors(path):
-            return [math.dist(refit.project_px(cams[f],refit.sample_model_js(path,t)[0]),q) for f,t,q in obs]
-        a,b = errors(base),errors(trial)
-        xs = [p[1] for p in trial]
-        straight = sum(abs(x-y) for x,y in zip(xs,xs[1:]))-abs(xs[-1]-xs[0]) < .02
-        # Require support across the flight. A single bright false detection
-        # must not be able to justify replacing an entire trajectory.
-        gain = np.square(a) - np.square(b)
-        if (len(a) >= 6 and straight and min(p[3] for p in trial) >= BALL_R - .0001
-                and gain.sum() > gain.max() and np.percentile(b,95) <= np.percentile(a,95)
-                and max(b) < max(a)+1):
-            result.extend(trial[1:])
-            accepted += 1
-        else:
-            # Blend adjacent ballistic velocities only at artificial midair knots.
-            # Keep the genuine impulses at impacts and bounces.
-            for i,p in enumerate(base[1:-1],1):
-                t = p[0]
-                if p[3] < .04:
-                    result.append(p)
-                    continue
-                a,c = base[i-1],base[i+1]
-                radius = min(.035,(t-a[0])*.4,(c[0]-t)*.4)
-                for tau in np.linspace(t-radius,t+radius,21):
-                    u = (tau-t+radius)/(2*radius)
-                    q = [float(tau)]
-                    for k in range(1,4):
-                        g = G if k==3 else 0
-                        left = (p[k]-a[k])/(t-a[0])-g*(t-a[0])/2
-                        right = (c[k]-p[k])/(c[0]-t)+g*(c[0]-t)/2
-                        q.append(p[k]+left*(tau-t)+(right-left)*radius*u*u-g*(tau-t)**2/2)
-                    result.append(q)
-            result.append(base[-1])
-        result[first:] = refine_lateral(result[first:], obs, cams)
-    print("Improved flights:",accepted,"of",len(boundaries)-1)
+    """Keep measured contact and bounce positions fixed while refining each sub-arc."""
+    hit_times = {a[0] for a in HIT_ANCHORS}
+    smooth = _smooth_knots(old)
+    anchors = [0] + [
+        i for i, p in enumerate(smooth[1:-1], 1)
+        if p[3] < .04 or any(abs(p[0] - ht) < 1e-6 for ht in hit_times)
+    ] + [len(smooth) - 1]
+    result = [smooth[0]]
+    refined = 0
+    for i0, i1 in zip(anchors, anchors[1:]):
+        sub = smooth[i0:i1 + 1]
+        ta, tb = sub[0][0], sub[-1][0]
+        obs = [(f, t, q) for f, t, q in observations if ta < t < tb]
+        updated = refine_subarc(sub, obs, cams)
+        if updated is not sub:
+            refined += 1
+        result.extend(updated[1:])
+    print("Refined sub-arcs:", refined, "of", len(anchors) - 1)
     return result
 
 
@@ -169,9 +269,22 @@ def main():
             if ds[j] < 6.5:
                 old_obs.append((f, t, pts[j]))
 
-    with open("refit.json") as fp:
-        out = json.load(fp)
-    out["ball"] = choose_paths(old_ball, out["ball"], old_obs, cams)
+    if os.environ.get("FLIGHT_CROSS_VALIDATE") == "1":
+        errors = []
+        for fold in range(4):
+            train = [row for row in old_obs if row[0] % 4 != fold]
+            fitted = choose_paths(old_ball, old_ball, train, cams)
+            for frame, t, point in old_obs:
+                if frame % 4 == fold:
+                    xyz, _ = refit.sample_model_js(fitted, t)
+                    errors.append(math.dist(refit.project_px(cams[frame], xyz), point))
+        print(f"Held out {len(errors)} detections: RMS={np.sqrt(np.mean(np.square(errors))):.3f}px "
+              f"median={np.median(errors):.3f}px p95={np.percentile(errors,95):.3f}px")
+
+    out = {
+        "ball": choose_paths(old_ball, old_ball, old_obs, cams),
+        "hits": OLD_REFIT["hits"],
+    }
     ball_wp = out["ball"]
 
     old_e, new_e = [], []
@@ -222,7 +335,10 @@ def main():
 
     if np.mean(np.square(new_e)) >= np.mean(np.square(old_e)):
         raise ValueError("Dense reconstruction did not improve the baseline")
-    assert out["hits"] == OLD_REFIT["hits"]
+    anchors = {t for t, _, _ in HIT_ANCHORS}
+    by_time = {p[0]: p for p in ball_wp}
+    if any(by_time.get(p[0]) != p for p in old_ball if p[0] in anchors or p[3] < .04):
+        raise ValueError("Refinement changed an impact or bounce")
     with open(os.environ.get("FLIGHT_OUTPUT","flight.json"), "w") as fp:
         json.dump(out, fp)
 
