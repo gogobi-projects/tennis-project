@@ -629,7 +629,7 @@ function blendPredictedShaftWithCue(
   if (projW <= 0) return predAxisY;
 
   const dot2D = (predAxisY.x * shaft.right + predAxisY.y * shaft.up) / rPred;
-  const alignGuard = smoothstep(-0.95, 0.15, dot2D);
+  const alignGuard = smoothstep(-0.75, 0.65, dot2D);
   if (alignGuard <= 0) return predAxisY;
 
   // Lift 2D cue onto the predicted depth component so foreshortening stays consistent.
@@ -933,13 +933,16 @@ export function evaluatePlayerArmPose(swing, rootPosY = 0, t = 0, rawArmSample =
     // The tangential component of the impulse is unknown. Keep some of the
     // stroke-specific tilt, especially on brushing groundstrokes.
     const gain = contact.kind === 'ground' ? .55 : .75;
-    const delta = new THREE.Quaternion().rotateTowards(correction, Math.PI / 7);
+    const delta = new THREE.Quaternion().rotateTowards(correction, Math.PI / 3);
     delta.slerp(new THREE.Quaternion(), 1 - gain * weight * smoothstep(.1,.4,Math.abs(dot)));
     faceQuat.premultiply(delta);
     finalAxisY.applyQuaternion(delta);
   };
-  alignImpact(swing?.contact, lockA * (1 - blend));
-  alignImpact(swing?.blendNext?.contact, lockB * blend);
+  // The collision constrains orientation only around impact. Release the
+  // normal before the wrist rolls over in the follow-through.
+  const impactWeight = dt => 1 - smoothstep(0, .10, Math.abs(dt));
+  if (isSingleContact) alignImpact(swing.contact, impactWeight(swing.dt) * (1 - blend));
+  if (blend > 0) alignImpact(swing.blendNext.contact, impactWeight(swing.blendNext.dt) * blend);
 
   // Compute wrist-driven racket face position, smoothly locking onto exact contact at dt = 0 (C1).
   const armFacePos = measRW.clone().addScaledVector(finalAxisY, RACKET_SHAFT_LEN);

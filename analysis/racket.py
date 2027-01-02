@@ -283,6 +283,7 @@ def build_evidence_maps(frame_win, corner_pts, bg_ref, ref_c, f, side, cam, play
     sb_x1 = max(0, SCOREBOARD_X1 - x0)
     if sb_y0 < ch and sb_x1 > 0:
         min_bg[sb_y0:ch, 0:sb_x1] = 0.0
+        min_bg2[sb_y0:ch, 0:sb_x1] = 0.0
 
     # Symmetric min motion across f+-1 and f+-2 suppresses trailing/leading ghosting
     mot_diffs, mot_l_diffs = {}, {}
@@ -304,10 +305,22 @@ def build_evidence_maps(frame_win, corner_pts, bg_ref, ref_c, f, side, cam, play
     md2 = np.minimum(np.clip(mot_l_diffs[-2], 0.0, 80.0), np.clip(mot_l_diffs[2], 0.0, 80.0)) if (-2 in mot_l_diffs and 2 in mot_l_diffs) else np.zeros((ch, cw), dtype=np.float32)
     mot_dark = np.maximum(md1, 0.85 * md2)
 
+    if sb_y0 < ch and sb_x1 > 0:
+        mot[sb_y0:ch, 0:sb_x1] = 0.0
+        mot_dark[sb_y0:ch, 0:sb_x1] = 0.0
+
+    # Suppress 1.5px homography jitter on static white court lines and painted logos (MELBOURNE/KIA)
+    # without attenuating thin dark racket rims over blue court.
+    bg_l = bg_crop.mean(axis=2)
+    bg_max_l2 = cv2.dilate(bg_l, np.ones((5, 5), np.float32))
+    static_white_jitter = (bg_max_l2 > 148.0) & (fc_l > 118.0) & (mot < 20.0)
+    static_court_match = (min_bg2 < 16.0) & (mot < 16.0) & (fc_l >= min_bg_l - 6.0)
+    min_bg = np.where((yy_grid >= far_wall_y + 2.0) & static_court_match, min_bg2, min_bg)
+
     fc_rb = fc_crop[:, :, 2] - fc_crop[:, :, 0]
     not_warm_skin = (fc_rb <= 7.0).astype(np.float32)
     eff_bg_l = np.minimum(min_bg_l, 128.0)
-    bg_not_white = np.where((min_bg_l > 160.0) & (fc_l > 88.0), 0.12, 1.0).astype(np.float32)
+    bg_not_white = np.where(((min_bg_l > 160.0) & (fc_l > 88.0)) | static_white_jitter, 0.10, 1.0).astype(np.float32)
     dark_vs_bg = np.clip(eff_bg_l - fc_l, 0.0, 75.0) * (min_bg > 10.0) * not_warm_skin * bg_not_white
 
     is_dark_bg = (min_bg_l < 95.0).astype(np.float32)
@@ -316,6 +329,7 @@ def build_evidence_maps(frame_win, corner_pts, bg_ref, ref_c, f, side, cam, play
     min_bg_c = np.clip(min_bg, 0.0, 85.0)
     mot_c = np.clip(mot, 0.0, 85.0)
     fg_raw = np.maximum(min_bg_c, 1.15 * mot_c)
+    fg_raw = np.where(static_white_jitter, fg_raw * 0.20, fg_raw)
 
     up_sz = (cw * up_scale, ch * up_scale)
     fg_up = cv2.resize(fg_raw, up_sz, interpolation=cv2.INTER_CUBIC)
@@ -335,14 +349,20 @@ def build_evidence_maps(frame_win, corner_pts, bg_ref, ref_c, f, side, cam, play
     fg_thin = np.clip(fg_up - cv2.morphologyEx(fg_up, cv2.MORPH_OPEN, ker_open), 0.0, 85.0)
     mot_thin = np.clip(mot_up - cv2.morphologyEx(mot_up, cv2.MORPH_OPEN, ker_open), 0.0, 85.0)
 
-    # Larger (~15cm) bright/warm morphological body mask avoids swallowing thin white racket hoops
+    # Larger (~15cm) bright/warm morphological body mask avoids swallowing thin white racket hoops;
+    # seal 1px outer silhouette halos on near without encroaching on extended far rackets.
     bright_warm_fg = ((fg_up > 18.0) & ((fc_l_up > bg_l_up - 4.0) | (warm_up > 7.0))).astype(np.float32)
     k_body = max(5, int(round(0.15 * s_up)) | 1)
     body_up = cv2.morphologyEx(bright_warm_fg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_body, k_body)))
+    if side == "near":
+        body_halo = ((fg_up > 12.0) & ((fc_l_up > bg_l_up - 2.0) | (warm_up > 5.0))).astype(np.float32)
+        body_up = np.maximum(body_up, cv2.dilate(body_up, np.ones((3, 3), np.float32)) * body_halo)
 
     sh_mid = (0.5 * (rs_uv + ls_uv) - np.array([x0, y0])) * up_scale
     hip_mid = np.array([sh_mid[0], (0.42 * pf[1] + 0.58 * ph[1] - y0) * up_scale], dtype=np.float64)
-    head_c = ((ph - np.array([x0, y0])) + np.array([0.0, 0.07 * s_px])) * up_scale
+    head_eye = (ph - np.array([x0, y0])) * up_scale
+    head_cap = head_eye + np.array([0.0, -0.06 * s_up])
+    head_chin = head_eye + np.array([0.0, 0.07 * s_up])
     pf_c = (pf - np.array([x0, y0])) * up_scale
 
     rw_c_xy = (rw_uv - np.array([x0, y0])) * up_scale
@@ -352,30 +372,51 @@ def build_evidence_maps(frame_win, corner_pts, bg_ref, ref_c, f, side, cam, play
     rs_c_xy = (rs_uv - np.array([x0, y0])) * up_scale
     ls_c_xy = (ls_uv - np.array([x0, y0])) * up_scale
 
-    cv2.circle(body_up, (int(round(head_c[0])), int(round(head_c[1]))), max(2, int(round(0.12 * s_up))), 1.0, -1)
-    draw_seg_mask(body_up, sh_mid, hip_mid, 0.18 * s_up)
+    cv2.circle(body_up, (int(round(head_cap[0])), int(round(head_cap[1]))), max(2, int(round(0.17 * s_up))), 1.0, -1)
+    cv2.circle(body_up, (int(round(head_chin[0])), int(round(head_chin[1]))), max(2, int(round(0.14 * s_up))), 1.0, -1)
+    head_halo_mask = np.zeros_like(body_up)
+    cv2.circle(head_halo_mask, (int(round(head_eye[0])), int(round(head_eye[1] - 0.04 * s_up))), max(3, int(round(0.28 * s_up))), 1.0, -1)
+    head_fg = ((fg_up > 12.0) & ((fc_l_up > bg_l_up + 3.0) | (warm_up > 4.0) | (bg_l_up > 120.0))).astype(np.float32)
+    body_up = np.maximum(body_up, head_halo_mask * head_fg)
+
+    draw_seg_mask(body_up, sh_mid, hip_mid, 0.20 * s_up)
     if rs_c >= 0.25 and ls_c >= 0.25:
-        draw_seg_mask(body_up, rs_c_xy, ls_c_xy, 0.12 * s_up)
+        draw_seg_mask(body_up, rs_c_xy, ls_c_xy, 0.13 * s_up)
 
     leg_top_y = hip_mid[1] - 0.04 * s_up
     pts_legs = np.array([
-        [sh_mid[0] - 0.44 * s_up, leg_top_y],
-        [sh_mid[0] + 0.44 * s_up, leg_top_y],
-        [pf_c[0] + 0.52 * s_up, pf_c[1] + 0.06 * s_up],
-        [pf_c[0] - 0.52 * s_up, pf_c[1] + 0.06 * s_up],
+        [sh_mid[0] - 0.48 * s_up, leg_top_y],
+        [sh_mid[0] + 0.48 * s_up, leg_top_y],
+        [pf_c[0] + 0.62 * s_up, pf_c[1] + 0.10 * s_up],
+        [pf_c[0] - 0.62 * s_up, pf_c[1] + 0.10 * s_up],
     ], dtype=np.int32)
     leg_poly = np.zeros_like(body_up)
     cv2.fillPoly(leg_poly, [pts_legs], 1.0)
-    body_up = np.maximum(body_up, leg_poly * (fg_up > 14.0).astype(np.float32))
+    pts_lunge = np.array([
+        [sh_mid[0] - 0.56 * s_up, leg_top_y],
+        [sh_mid[0] + 0.56 * s_up, leg_top_y],
+        [pf_c[0] + 0.90 * s_up, pf_c[1] + 0.15 * s_up],
+        [pf_c[0] - 0.90 * s_up, pf_c[1] + 0.15 * s_up],
+    ], dtype=np.int32)
+    lunge_poly = np.zeros_like(body_up)
+    cv2.fillPoly(lunge_poly, [pts_lunge], 1.0)
+    leg_fg = ((fg_up > 11.0) & ((fc_l_up > bg_l_up - 6.0) | (warm_up > 4.0))).astype(np.float32)
+    shoe_fg = ((fg_up > 11.0) & ((fc_l_up > bg_l_up + 4.0) | (warm_up > 5.0))).astype(np.float32)
+    body_up = np.maximum(body_up, np.maximum(leg_poly * leg_fg, lunge_poly * shoe_fg))
 
+    arm_bright_mask = np.zeros_like(body_up)
     if rs_c >= 0.25 and re_c >= 0.25:
-        draw_seg_mask(body_up, rs_c_xy, re_c_xy, 0.065 * s_up)
+        draw_seg_mask(body_up, rs_c_xy, re_c_xy, 0.075 * s_up)
     if re_c >= 0.25 and rw_c >= 0.25:
-        draw_seg_mask(body_up, re_c_xy, rw_c_xy, 0.065 * s_up, trim_end_px=0.06 * s_up)
+        draw_seg_mask(body_up, re_c_xy, rw_c_xy, 0.070 * s_up, trim_end_px=0.06 * s_up)
+        draw_seg_mask(arm_bright_mask, re_c_xy, rw_c_xy, 0.105 * s_up, trim_end_px=0.06 * s_up)
     if ls_c >= 0.25 and le_c >= 0.25:
-        draw_seg_mask(body_up, ls_c_xy, le_c_xy, 0.065 * s_up)
+        draw_seg_mask(body_up, ls_c_xy, le_c_xy, 0.075 * s_up)
     if le_c >= 0.25 and lw_c >= 0.25:
-        draw_seg_mask(body_up, le_c_xy, lw_c_xy, 0.065 * s_up, trim_end_px=0.06 * s_up)
+        draw_seg_mask(body_up, le_c_xy, lw_c_xy, 0.070 * s_up, trim_end_px=0.06 * s_up)
+        draw_seg_mask(arm_bright_mask, le_c_xy, lw_c_xy, 0.105 * s_up, trim_end_px=0.06 * s_up)
+    arm_bright_fg = ((fc_l_up > bg_l_up + 10.0) | (warm_up > 5.0)).astype(np.float32)
+    body_up = np.maximum(body_up, arm_bright_mask * arm_bright_fg)
 
     fist_mask = np.zeros_like(body_up)
     cv2.circle(fist_mask, (int(round(rw_c_xy[0])), int(round(rw_c_xy[1]))), max(2, int(round(0.08 * s_up))), 1.0, -1)
@@ -394,26 +435,35 @@ def build_evidence_maps(frame_win, corner_pts, bg_ref, ref_c, f, side, cam, play
         nwl_up = cv2.resize(not_wall_logo, up_sz, interpolation=cv2.INTER_LINEAR)
         raw_ev = (np.maximum(dark_up, 1.15 * mdark_up) + 0.75 * fg_thin + 0.55 * mot_thin) * not_shorts_warm * bnw_up * nwl_up
 
-    # Inside leg region keep dark dynamic racket contrast only (never static or bright shoe edges)
-    static_suppress = np.where(leg_poly > 0.5, 0.04, 1.0).astype(np.float32)
-    racket_map = (
-        raw_ev * static_suppress * (1.0 - 0.94 * body_up) * (1.0 - 0.92 * fist_mask)
-        + 0.50 * mdark_up * leg_poly * (1.0 - body_up)
-    )
+    # Suppress static leg/shoe edges inside leg_poly without re-injecting bright/dark leg blobs
+    static_suppress = np.where(leg_poly > 0.5, 0.08, 1.0).astype(np.float32)
+    racket_map = raw_ev * static_suppress * (1.0 - 0.94 * body_up) * (1.0 - 0.92 * fist_mask)
+    if sb_y0 < ch and sb_x1 > 0:
+        sb_y0_u = max(0, sb_y0 * up_scale)
+        sb_x1_u = min(cw * up_scale, sb_x1 * up_scale)
+        racket_map[sb_y0_u:, :sb_x1_u] = 0.0
+        mot_thin[sb_y0_u:, :sb_x1_u] = 0.0
     racket_map = cv2.GaussianBlur(racket_map, (3, 3), 0.7)
+    rim_map = 0.5 * racket_map + 0.5 * cv2.dilate(racket_map, np.ones((3, 3), np.float32))
 
     return {
         "racket_map": racket_map,
+        "rim_map": rim_map,
         "mot_thin": mot_thin,
         "body_up": body_up,
         "leg_poly": leg_poly,
+        "sh_mid": sh_mid,
+        "hip_mid": hip_mid,
+        "pf_c": pf_c,
         "rw_xyz": rw_xyz,
         "rw_c_xy": rw_c_xy,
         "lw_c_xy": lw_c_xy,
+        "re_c_xy": re_c_xy,
         "s_px": s_px,
         "s_up": s_up,
         "rw_c": rw_c,
         "lw_c": lw_c,
+        "re_c": re_c,
         "rw_r": rw_r,
         "rw_h": rw_h,
         "lw_r": lw_r,
@@ -421,7 +471,20 @@ def build_evidence_maps(frame_win, corner_pts, bg_ref, ref_c, f, side, cam, play
     }
 
 
-def score_angle_grid(racket_map, mot_thin, body_up, ax, ay, anch_pen, thetas, rhos, b_widths, s_up):
+def _sample_hoop_interior(racket_map, hcx, hcy, ct, st, s_up):
+    """Sample inner core of the oval hoop to distinguish hollow rings from solid blobs."""
+    d_ax = 0.045 * s_up
+    dx = np.stack([np.zeros_like(ct), ct * d_ax, -ct * d_ax, -st * d_ax, st * d_ax], axis=-1)
+    dy = np.stack([np.zeros_like(st), st * d_ax, -st * d_ax, ct * d_ax, -ct * d_ax], axis=-1)
+    xs = np.asarray(hcx)[..., None] + dx
+    ys = np.asarray(hcy)[..., None] + dy
+    return sample_map(racket_map, xs, ys).mean(axis=-1)
+
+
+def score_angle_grid(
+    racket_map, rim_map, mot_thin, body_up, ax, ay, anch_pen, thetas, rhos, b_widths, s_up,
+    fa_unit=None, grip_unit=None,
+):
     """Evaluate shaft + hollow oval hoop score across (thetas, rhos, b_widths) at anchor (ax, ay)."""
     cos_t = np.cos(thetas)
     sin_t = np.sin(thetas)
@@ -430,6 +493,17 @@ def score_angle_grid(racket_map, mot_thin, body_up, ax, ay, anch_pen, thetas, rh
     sa = sin_p > 0.25
     sb = sin_p < -0.25
     fa = cos_p > 0.20
+    ra = cos_p < -0.20
+
+    # Soft directional alignment with visible forearm / 2HBH grip axis
+    dir_bias = np.zeros(len(thetas), dtype=np.float64)
+    if fa_unit is not None:
+        dot_fa = cos_t * fa_unit[0] + sin_t * fa_unit[1]
+        # Penalize shafts folding >140deg directly back along forearm into body/arm
+        dir_bias -= 4.5 * np.maximum(0.0, -dot_fa - 0.76)
+    if grip_unit is not None:
+        dot_grip = cos_t * grip_unit[0] + sin_t * grip_unit[1]
+        dir_bias += 2.0 * np.maximum(0.0, dot_grip)
 
     best_sc = -1e9
     best_th = 0.0
@@ -456,6 +530,7 @@ def score_angle_grid(racket_map, mot_thin, body_up, ax, ay, anch_pen, thetas, rh
         hcx = ax + cos_t * (L_HOOP_C * rho * s_up)
         hcy = ay + sin_t * (L_HOOP_C * rho * s_up)
         hc_body = sample_map(body_up, hcx, hcy)
+        s_interior = _sample_hoop_interior(racket_map, hcx, hcy, cos_t, sin_t, s_up)
 
         for bm in b_widths:
             a_px = 0.165 * rho * s_up
@@ -464,11 +539,17 @@ def score_angle_grid(racket_map, mot_thin, body_up, ax, ay, anch_pen, thetas, rh
             perp = b_px * sin_p[None, :]
             hx = ax + cos_t[:, None] * along - sin_t[:, None] * perp
             hy = ay + sin_t[:, None] * along + cos_t[:, None] * perp
-            rim_vals = sample_map(racket_map, hx, hy)
+            rim_vals = sample_map(rim_map, hx, hy)
             s_rim_mean = rim_vals.mean(axis=1)
             s_rim_two = np.minimum(rim_vals[:, sa].mean(axis=1), rim_vals[:, sb].mean(axis=1))
             s_rim_front = rim_vals[:, fa].mean(axis=1)
-            s_rim = 0.45 * s_rim_mean + 0.30 * s_rim_two + 0.25 * s_rim_front
+            s_rim_rear = rim_vals[:, ra].mean(axis=1)
+            s_rim = (
+                0.35 * s_rim_mean
+                + 0.25 * s_rim_two
+                + 0.20 * s_rim_front
+                + 0.20 * np.minimum(s_rim_front, s_rim_rear)
+            )
             s_rim_mot = sample_map(mot_thin, hx, hy).mean(axis=1)
 
             ext_off = (bm + 0.09) * s_up
@@ -481,9 +562,11 @@ def score_angle_grid(racket_map, mot_thin, body_up, ax, ay, anch_pen, thetas, rh
                 0.45 * eff_shaft
                 + 1.75 * (s_rim - 0.70 * s_hext)
                 + 0.30 * s_rim_mot
+                - 0.45 * s_interior
                 - 0.65 * s_beyond
                 - 45.0 * hc_body
                 - 3.0 * anch_pen
+                + dir_bias
             )
             angle_max = np.maximum(angle_max, total)
             idx = int(np.argmax(total))
@@ -526,13 +609,15 @@ def estimate_rho_from_profile(racket_map, ax, ay, theta, s_up, fallback_rho):
     return max(fallback_rho, rho_est) if abs(rho_est - fallback_rho) < 0.45 else fallback_rho
 
 
-def eval_hoop_metrics(racket_map, body_up, leg_poly, ax, ay, theta, rho, s_up):
+def eval_hoop_metrics(racket_map, rim_map, body_up, leg_poly, ax, ay, theta, rho, s_up):
     ct, st = math.cos(theta), math.sin(theta)
     phis = np.linspace(0.0, 2.0 * np.pi, 12, endpoint=False)
     cos_p, sin_p = np.cos(phis), np.sin(phis)
     sa = sin_p > 0.25
     sb = sin_p < -0.25
     fa = cos_p > 0.20
+    ra = cos_p < -0.20
+    ra = cos_p < -0.20
 
     rs_m = np.array([0.14, 0.19, 0.24, 0.29]) * rho * s_up
     sx = ax + ct * rs_m
@@ -549,6 +634,7 @@ def eval_hoop_metrics(racket_map, body_up, leg_poly, ax, ay, theta, rho, s_up):
     hcy = ay + st * (L_HOOP_C * rho * s_up)
     hc_body = float(sample_map(body_up, np.array([hcx]), np.array([hcy]))[0])
     hc_leg = float(sample_map(leg_poly, np.array([hcx]), np.array([hcy]))[0])
+    s_interior = float(_sample_hoop_interior(racket_map, hcx, hcy, ct, st, s_up))
 
     best_m = None
     for bm in (0.050, 0.085, 0.120):
@@ -558,10 +644,11 @@ def eval_hoop_metrics(racket_map, body_up, leg_poly, ax, ay, theta, rho, s_up):
         perp = b_px * sin_p
         hx = ax + ct * along - st * perp
         hy = ay + st * along + ct * perp
-        rv = sample_map(racket_map, hx, hy)
+        rv = sample_map(rim_map, hx, hy)
         s_rim_mean = float(rv.mean())
         s_rim_two = float(min(rv[sa].mean(), rv[sb].mean()))
         s_rim_front = float(rv[fa].mean())
+        s_rim_rear = float(rv[ra].mean())
         s_rim = 0.45 * s_rim_mean + 0.30 * s_rim_two + 0.25 * s_rim_front
         rim_cov = float((rv > 5.0).mean())
         ext = (bm + 0.09) * s_up
@@ -574,7 +661,9 @@ def eval_hoop_metrics(racket_map, body_up, leg_poly, ax, ay, theta, rho, s_up):
             best_m = {
                 "key": key, "s_shaft": s_shaft, "s_rim": s_rim,
                 "s_rim_two": s_rim_two, "s_rim_front": s_rim_front,
+                "s_rim_rear": s_rim_rear, "s_interior": s_interior,
                 "rim_cov": rim_cov, "s_beyond": s_beyond,
+                "hcx": hcx, "hcy": hcy,
                 "hc_body": hc_body, "hc_leg": hc_leg,
             }
     return best_m
@@ -586,37 +675,55 @@ def detect_racket(frame_win, corner_pts, bg_ref, ref_c, f, side, cam, player_pos
     if ev is None:
         return None
 
-    rw_c, lw_c = ev["rw_c"], ev["lw_c"]
+    rw_c, lw_c, re_c = ev["rw_c"], ev["lw_c"], ev["re_c"]
     s_up = ev["s_up"]
-    anchors = [(ev["rw_c_xy"], 0.0)] if rw_c >= 0.20 else []
+    anchors = [(ev["rw_c_xy"], 0.0, rw_c)] if rw_c >= 0.20 else []
     wrist_dist_m = math.hypot(ev["rw_r"] - ev["lw_r"], ev["rw_h"] - ev["lw_h"])
-    if wrist_dist_m < 0.25 and lw_c >= 0.35:
-        anchors.append((0.5 * (ev["rw_c_xy"] + ev["lw_c_xy"]), 0.25))
-    elif rw_c < 0.40 and lw_c >= 0.40 and wrist_dist_m < 0.38:
-        anchors.append((ev["lw_c_xy"], 0.6))
+    if rw_c >= 0.20 and lw_c >= 0.35 and wrist_dist_m < 0.26:
+        anchors.append((0.5 * (ev["rw_c_xy"] + ev["lw_c_xy"]), 0.24, min(rw_c, lw_c)))
+        if lw_c >= 0.45 and ev["lw_h"] >= ev["rw_h"] - 0.08:
+            anchors.append((ev["lw_c_xy"], 0.38, lw_c))
+    elif rw_c < 0.40 and lw_c >= 0.40 and wrist_dist_m < 0.36:
+        anchors.append((ev["lw_c_xy"], 0.6, lw_c))
     if not anchors:
         return None
 
-    off_steps = (-0.04, 0.0, 0.04) if rw_c >= 0.45 else (-0.10, -0.05, 0.0, 0.05, 0.10)
+    fa_unit = None
+    if rw_c >= 0.25 and re_c >= 0.30:
+        fv = ev["rw_c_xy"] - ev["re_c_xy"]
+        fl = float(np.linalg.norm(fv))
+        if fl >= 0.10 * s_up:
+            fa_unit = fv / fl
+
+    grip_unit = None
+    if rw_c >= 0.30 and lw_c >= 0.35 and 0.06 <= wrist_dist_m <= 0.26 and ev["lw_h"] >= ev["rw_h"] - 0.08:
+        gv = ev["lw_c_xy"] - ev["rw_c_xy"]
+        gl = float(np.linalg.norm(gv))
+        if gl >= 0.04 * s_up:
+            grip_unit = gv / gl
+
     cand_anchors = []
-    for base_xy, base_pen in anchors:
+    for base_xy, base_pen, base_conf in anchors:
+        off_steps = (-0.04, 0.0, 0.04) if base_conf >= 0.55 else (-0.08, -0.04, 0.0, 0.04, 0.08)
+        max_d = 0.06 if base_conf >= 0.55 else 0.10
         for ox in off_steps:
             for oy in off_steps:
                 d_m = math.hypot(ox, oy)
-                if d_m > (0.06 if rw_c >= 0.45 else 0.14):
+                if d_m > max_d:
                     continue
                 cand_anchors.append((base_xy + np.array([ox * s_up, oy * s_up]), base_pen + d_m / 0.10))
 
     coarse_thetas = np.linspace(0.0, 2.0 * np.pi, 36, endpoint=False)
-    rhos = (0.52, 0.68, 0.84, 0.98)
+    rhos = (0.48, 0.60, 0.72, 0.85, 0.98)
     b_widths = (0.050, 0.085, 0.120)
 
     coarse_best = None
     coarse_angle_scores = None
     for anch_xy, anch_pen in cand_anchors:
         sc, th, rho, ang_sc = score_angle_grid(
-            ev["racket_map"], ev["mot_thin"], ev["body_up"],
+            ev["racket_map"], ev["rim_map"], ev["mot_thin"], ev["body_up"],
             anch_xy[0], anch_xy[1], anch_pen, coarse_thetas, rhos, b_widths, s_up,
+            fa_unit=fa_unit, grip_unit=grip_unit,
         )
         if coarse_best is None or sc > coarse_best[0]:
             coarse_best = (sc, th, rho, anch_xy[0], anch_xy[1], anch_pen)
@@ -624,50 +731,78 @@ def detect_racket(frame_win, corner_pts, bg_ref, ref_c, f, side, cam, player_pos
 
     _, th0, _, ax, ay, anch_pen = coarse_best
     ang_diff = np.abs(np.arctan2(np.sin(coarse_thetas - th0), np.cos(coarse_thetas - th0)))
-    far_mask = ang_diff > np.deg2rad(38.0)
+    far_mask = ang_diff > np.deg2rad(45.0)
     second_score = float(np.max(coarse_angle_scores[far_mask]))
 
     fine_thetas = th0 + np.deg2rad(np.linspace(-10.0, 10.0, 11))
     best_sc, best_th, best_rho, _ = score_angle_grid(
-        ev["racket_map"], ev["mot_thin"], ev["body_up"],
+        ev["racket_map"], ev["rim_map"], ev["mot_thin"], ev["body_up"],
         ax, ay, anch_pen, fine_thetas, rhos, b_widths, s_up,
+        fa_unit=fa_unit, grip_unit=grip_unit,
     )
     ratio = second_score / max(best_sc, 1e-6)
-
-    rho_true = estimate_rho_from_profile(ev["racket_map"], ax, ay, best_th, s_up, best_rho)
-    m_raw = eval_hoop_metrics(ev["racket_map"], ev["body_up"], ev["leg_poly"], ax, ay, best_th, best_rho, s_up)
-    m_true = eval_hoop_metrics(ev["racket_map"], ev["body_up"], ev["leg_poly"], ax, ay, best_th, rho_true, s_up)
-    m = m_true if (m_true["s_rim_front"] >= m_raw["s_rim_front"] or m_true["s_rim"] >= m_raw["s_rim"]) else m_raw
 
     thr = 14.0 if side == "near" else 9.0
     min_rim = 7.5 if side == "near" else 5.5
     min_two = 4.5 if side == "near" else 3.5
     min_front = 4.5 if side == "near" else 3.5
-    min_cov = 0.40 if side == "near" else 0.30
+    min_cov = 0.42 if side == "near" else 0.35
 
+    rho_est = estimate_rho_from_profile(ev["racket_map"], ax, ay, best_th, s_up, best_rho)
+    m_raw = eval_hoop_metrics(ev["racket_map"], ev["rim_map"], ev["body_up"], ev["leg_poly"], ax, ay, best_th, best_rho, s_up)
+    m_est = eval_hoop_metrics(ev["racket_map"], ev["rim_map"], ev["body_up"], ev["leg_poly"], ax, ay, best_th, rho_est, s_up)
+    use_est = (
+        m_est["s_rim_front"] >= min_front
+        and m_est["s_interior"] <= 0.85 * m_est["s_rim"]
+        and (m_est["s_rim_front"] >= m_raw["s_rim_front"] or m_est["s_rim"] >= m_raw["s_rim"])
+    )
+    rho_true = rho_est if use_est else best_rho
+    m = m_est if use_est else m_raw
+
+    solid_blob = (m["s_interior"] > 0.78 * m["s_rim"] and m["s_shaft"] < 5.5) or (m["s_interior"] > 1.75 * m["s_rim"])
     normal_ok = (
-        m["s_shaft"] >= 3.0
+        m["s_shaft"] >= 2.0
         and m["s_rim"] >= min_rim
         and m["s_rim_two"] >= min_two
         and m["s_rim_front"] >= min_front
         and m["rim_cov"] >= min_cov
+        and (m["s_interior"] <= 1.05 * m["s_rim"] or (m["s_shaft"] >= 7.5 and m["s_rim_two"] >= 1.4 * min_two))
     )
     crisp_hoop_ok = (
-        m["s_rim"] >= 2.2 * min_rim
-        and m["s_rim_two"] >= 2.2 * min_two
+        m["s_rim"] >= 2.4 * min_rim
+        and m["s_rim_two"] >= 2.1 * min_two
         and m["s_rim_front"] >= 2.0 * min_front
-        and m["rim_cov"] >= 0.60
-        and m["s_shaft"] >= -6.0
+        and m["s_rim_rear"] >= 0.75 * min_front
+        and m["rim_cov"] >= 0.67
+        and m["s_interior"] <= 0.60 * m["s_rim"]
+        and m["s_shaft"] >= -5.5
+        and not (math.sin(best_th) > 0.45 and ev["rw_h"] > 0.70)
     )
     blur_hoop_ok = (
-        m["s_rim"] >= 2.5 * min_rim
-        and m["s_rim_two"] >= 2.4 * min_two
-        and m["s_rim_front"] >= 4.5 * min_front
-        and m["rim_cov"] >= 0.50
-        and m["s_shaft"] >= 0.0
+        m["s_rim"] >= 2.2 * min_rim
+        and m["s_rim_two"] >= 2.0 * min_two
+        and m["s_rim_front"] >= 2.5 * min_front
+        and m["rim_cov"] >= 0.55
+        and m["s_interior"] <= 1.25 * m["s_rim"]
+        and m["s_shaft"] >= 1.5
     )
-    down_leg_shoe = m["hc_leg"] >= 0.7 and m["s_shaft"] < 2.0 and math.sin(best_th) > 0.40
-    not_on_body = m["hc_body"] < 0.5 and not down_leg_shoe
+    in_leg_zone = m["hc_leg"] >= 0.5 or (
+        m["hcy"] > ev["hip_mid"][1] and abs(m["hcx"] - ev["pf_c"][0]) < 0.75 * s_up
+    )
+    down_leg_shoe = (
+        in_leg_zone
+        and math.sin(best_th) > 0.42
+        and ev["rw_h"] > 0.70
+        and not (m["s_shaft"] >= 4.5 and m["s_interior"] < 0.65 * m["s_rim"] and m["hc_body"] < 0.25)
+    )
+    down_into_body = (
+        math.sin(best_th) > 0.65
+        and ev["rw_h"] > 0.95
+        and abs(m["hcx"] - ev["sh_mid"][0]) < 0.50 * s_up
+        and m["hcy"] > ev["sh_mid"][1]
+        and not (rho_true >= 0.68 and m["s_shaft"] >= 6.0 and m["s_interior"] < 0.50 * m["s_rim"])
+    )
+    not_on_body = m["hc_body"] < 0.45 and not down_leg_shoe and not down_into_body and not solid_blob
     passed = (
         best_sc > thr
         and ratio < 0.78
@@ -719,7 +854,7 @@ def detect_racket(frame_win, corner_pts, bg_ref, ref_c, f, side, cam, player_pos
 def filter_temporal_outliers(records):
     """Omit uncorroborated single-frame glitches and 1-frame flip spikes without inventing values."""
     by_f = {int(round(r["t"] * FPS)): r for r in records}
-    kept = []
+    pass1 = {}
     for f, r in sorted(by_f.items()):
         has_near_nb = any((f + df) in by_f for df in (-2, -1, 1, 2))
         if not has_near_nb and r["confidence"] < 0.78:
@@ -727,14 +862,19 @@ def filter_temporal_outliers(records):
 
         prev_r = by_f.get(f - 1)
         next_r = by_f.get(f + 1)
-        mag = math.hypot(r["right"], r["up"])
         if prev_r is not None and next_r is not None:
             d_pn = prev_r["right"] * next_r["right"] + prev_r["up"] * next_r["up"]
             d_fp = r["right"] * prev_r["right"] + r["up"] * prev_r["up"]
             d_fn = r["right"] * next_r["right"] + r["up"] * next_r["up"]
             if d_pn > 0.25 and d_fp < -0.35 and d_fn < -0.35:
                 continue
+        pass1[f] = r
 
+    kept = []
+    for f, r in sorted(pass1.items()):
+        prev_r = pass1.get(f - 1)
+        next_r = pass1.get(f + 1)
+        mag = math.hypot(r["right"], r["up"])
         flip_reject = False
         for nb_f, nb in ((f - 1, prev_r), (f + 1, next_r)):
             if nb is None:
@@ -743,7 +883,7 @@ def filter_temporal_outliers(records):
             dot = r["right"] * nb["right"] + r["up"] * nb["up"]
             if mag > 0.35 and nb_mag > 0.35 and dot < -0.45:
                 other_f = f + (f - nb_f)
-                other = by_f.get(other_f)
+                other = pass1.get(other_f)
                 other_agrees = (
                     other is not None
                     and (r["right"] * other["right"] + r["up"] * other["up"]) > 0.20
